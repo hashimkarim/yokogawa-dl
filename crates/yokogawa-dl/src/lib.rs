@@ -18,8 +18,8 @@ use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
 mod waveform;
-pub use waveform::Waveform;
 pub use serialport;
+pub use waveform::{DIVISOR, Waveform};
 
 /// Everything that can go wrong talking to the scope.
 #[derive(Debug, thiserror::Error)]
@@ -53,7 +53,11 @@ pub struct Identity {
 
 impl fmt::Display for Identity {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {} (serial {}, firmware {})", self.maker, self.model, self.serial, self.firmware)
+        write!(
+            f,
+            "{} {} (serial {}, firmware {})",
+            self.maker, self.model, self.serial, self.firmware
+        )
     }
 }
 
@@ -126,7 +130,11 @@ impl Measure {
             "frequency" => Measure::Frequency,
             "period" => Measure::Period,
             "stddev" | "sdev" => Measure::StdDev,
-            _ => return Measure::ALL.into_iter().find(|m| m.mnemonic().eq_ignore_ascii_case(&n)),
+            _ => {
+                return Measure::ALL
+                    .into_iter()
+                    .find(|m| m.mnemonic().eq_ignore_ascii_case(&n));
+            }
         };
         Some(found)
     }
@@ -162,7 +170,12 @@ impl<T: Read + Write> Scope<T> {
     /// replies to bare values (`:COMMunicate:HEADer OFF`, `VERBose OFF`).
     /// Those two settings only change the reply format, never acquisition.
     pub fn new(io: T) -> Result<Self> {
-        let mut scope = Scope { io, timeout: Duration::from_secs(3), baud: 57600, pending: Vec::new() };
+        let mut scope = Scope {
+            io,
+            timeout: Duration::from_secs(3),
+            baud: 57600,
+            pending: Vec::new(),
+        };
         scope.io.write_all(b"\n")?;
         scope.drain()?;
         scope.write(":COMMunicate:HEADer OFF;VERBose OFF")?;
@@ -202,14 +215,20 @@ impl<T: Read + Write> Scope<T> {
         let deadline = Instant::now() + self.timeout + wire * 2;
         let head = self.read_exact(2, deadline)?;
         if head[0] != b'#' || !head[1].is_ascii_digit() || head[1] == b'0' {
-            return Err(Error::Parse { command: command.into(), reply: String::from_utf8_lossy(&head).into() });
+            return Err(Error::Parse {
+                command: command.into(),
+                reply: String::from_utf8_lossy(&head).into(),
+            });
         }
         let digits = (head[1] - b'0') as usize;
         let len_text = self.read_exact(digits, deadline)?;
         let len: usize = std::str::from_utf8(&len_text)
             .ok()
             .and_then(|s| s.parse().ok())
-            .ok_or_else(|| Error::Parse { command: command.into(), reply: String::from_utf8_lossy(&len_text).into() })?;
+            .ok_or_else(|| Error::Parse {
+                command: command.into(),
+                reply: String::from_utf8_lossy(&len_text).into(),
+            })?;
         let data = self.read_exact(len, deadline)?;
         // The block is followed by the terminator.
         self.read_line(Duration::from_millis(500))?;
@@ -227,7 +246,10 @@ impl<T: Read + Write> Scope<T> {
                 serial: serial.to_string(),
                 firmware: firmware.to_string(),
             }),
-            _ => Err(Error::Parse { command: "*IDN?".into(), reply }),
+            _ => Err(Error::Parse {
+                command: "*IDN?".into(),
+                reply,
+            }),
         }
     }
 
@@ -235,15 +257,20 @@ impl<T: Read + Write> Scope<T> {
     /// `None` means the queue is empty.
     pub fn next_error(&mut self) -> Result<Option<(i32, String)>> {
         let reply = self.query(":STATus:ERRor?")?;
-        let (code, message) = reply
-            .split_once(',')
-            .ok_or_else(|| Error::Parse { command: ":STATus:ERRor?".into(), reply: reply.clone() })?;
-        let code: i32 = code
-            .trim()
-            .parse()
-            .map_err(|_| Error::Parse { command: ":STATus:ERRor?".into(), reply: reply.clone() })?;
+        let (code, message) = reply.split_once(',').ok_or_else(|| Error::Parse {
+            command: ":STATus:ERRor?".into(),
+            reply: reply.clone(),
+        })?;
+        let code: i32 = code.trim().parse().map_err(|_| Error::Parse {
+            command: ":STATus:ERRor?".into(),
+            reply: reply.clone(),
+        })?;
         let message = message.trim().trim_matches('"').to_string();
-        Ok(if code == 0 { None } else { Some((code, message)) })
+        Ok(if code == 0 {
+            None
+        } else {
+            Some((code, message))
+        })
     }
 
     /// Fails with the first queued scope error, after emptying the queue.
@@ -272,14 +299,20 @@ impl<T: Read + Write> Scope<T> {
         if value.eq_ignore_ascii_case("nan") || value.starts_with('*') {
             return Ok(f64::NAN);
         }
-        value.parse().map_err(|_| Error::Parse { command: command.into(), reply })
+        value.parse().map_err(|_| Error::Parse {
+            command: command.into(),
+            reply,
+        })
     }
 
     /// One automated measurement value for a channel (1-4). The measurement
     /// must be switched on in the scope's measure menu to be valid.
     pub fn measure(&mut self, channel: u8, what: Measure) -> Result<f64> {
         check_channel(channel)?;
-        self.query_f64(&format!(":MEASure:CHANnel{channel}:{}:VALue?", what.mnemonic()))
+        self.query_f64(&format!(
+            ":MEASure:CHANnel{channel}:{}:VALue?",
+            what.mnemonic()
+        ))
     }
 
     /// Starts acquisition (`:STARt`).
@@ -317,10 +350,15 @@ impl<T: Read + Write> Scope<T> {
     /// format, byte order, start/end).
     pub fn waveform(&mut self, channel: u8) -> Result<Waveform> {
         check_channel(channel)?;
-        self.set(&format!(":WAVeform:TRACe {channel};FORMat WORD;BYTeorder LSBFirst"))?;
+        self.set(&format!(
+            ":WAVeform:TRACe {channel};FORMat WORD;BYTeorder LSBFirst"
+        ))?;
         let len = self.query_f64(":WAVeform:LENGth?")? as usize;
         if len == 0 {
-            return Err(Error::Parse { command: ":WAVeform:LENGth?".into(), reply: "0".into() });
+            return Err(Error::Parse {
+                command: ":WAVeform:LENGth?".into(),
+                reply: "0".into(),
+            });
         }
         self.set(&format!(":WAVeform:STARt 0;END {}", len - 1))?;
         let range = self.query_f64(":WAVeform:RANGe?")?;
@@ -331,8 +369,18 @@ impl<T: Read + Write> Scope<T> {
         if data.is_empty() {
             return Err(Error::EmptyRecord);
         }
-        let raw: Vec<i16> = data.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
-        Ok(Waveform::from_raw(channel, &raw, range, offset, sample_rate, trigger))
+        let raw: Vec<i16> = data
+            .chunks_exact(2)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]))
+            .collect();
+        Ok(Waveform::from_raw(
+            channel,
+            &raw,
+            range,
+            offset,
+            sample_rate,
+            trigger,
+        ))
     }
 
     fn drain(&mut self) -> Result<()> {
@@ -359,7 +407,11 @@ impl<T: Read + Write> Scope<T> {
                     self.pending.extend_from_slice(&buf[..n]);
                     return Ok(());
                 }
-                Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) => {}
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                    ) => {}
                 Err(e) => return Err(e.into()),
             }
             if Instant::now() >= deadline {

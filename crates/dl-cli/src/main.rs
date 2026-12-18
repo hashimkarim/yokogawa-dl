@@ -66,7 +66,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Command::Write { command } => scope.set(&command)?,
         Command::Measure { channel, what } => {
             for name in what {
-                let m = Measure::parse(&name).ok_or_else(|| format!("unknown measurement {name:?}"))?;
+                let m =
+                    Measure::parse(&name).ok_or_else(|| format!("unknown measurement {name:?}"))?;
                 println!("{}\t{}", m.mnemonic(), scope.measure(channel, m)?);
             }
         }

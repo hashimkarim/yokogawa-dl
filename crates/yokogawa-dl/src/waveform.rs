@@ -21,13 +21,23 @@ pub struct Waveform {
 impl Waveform {
     /// Builds a waveform from the scope's raw counts and its transfer settings.
     /// `trigger` is the trigger position in samples from the record start.
-    pub fn from_raw(channel: u8, raw: &[i16], range: f64, offset: f64, sample_rate: f64, trigger: f64) -> Waveform {
+    pub fn from_raw(
+        channel: u8,
+        raw: &[i16],
+        range: f64,
+        offset: f64,
+        sample_rate: f64,
+        trigger: f64,
+    ) -> Waveform {
         let dt = 1.0 / sample_rate;
         Waveform {
             channel,
             dt,
             t0: -trigger * dt,
-            volts: raw.iter().map(|&r| range * r as f64 / DIVISOR + offset).collect(),
+            volts: raw
+                .iter()
+                .map(|&r| range * r as f64 / DIVISOR + offset)
+                .collect(),
             raw: raw.to_vec(),
             range,
             offset,

@@ -1,0 +1,14 @@
+[package]
+name = "yokogawa-dl-py"
+description = "Python bindings for the yokogawa-dl library"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "yokogawa_dl"
+crate-type = ["cdylib"]
+
+[dependencies]
+dl = { package = "yokogawa-dl", path = "../crates/yokogawa-dl" }
+pyo3 = { version = "0.30", features = ["extension-module", "abi3-py39"] }

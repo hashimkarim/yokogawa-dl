@@ -10,7 +10,11 @@ struct Fake {
 
 impl Fake {
     fn new(replies: Vec<(&'static str, Vec<u8>)>) -> Fake {
-        Fake { sent: Vec::new(), replies, out: VecDeque::new() }
+        Fake {
+            sent: Vec::new(),
+            replies,
+            out: VecDeque::new(),
+        }
     }
 }
 
@@ -60,9 +64,15 @@ fn identify_parses_the_real_dl1640_reply() {
 
 #[test]
 fn scope_errors_surface_after_a_rejected_setting() {
-    let mut s = scope(vec![(":STATus:ERRor?", b"108,\"Parameter not allowed.\"\n".to_vec())]);
+    let mut s = scope(vec![(
+        ":STATus:ERRor?",
+        b"108,\"Parameter not allowed.\"\n".to_vec(),
+    )]);
     // The fake keeps answering 108, so check() would loop; next_error is the unit under test.
-    assert_eq!(s.next_error().unwrap(), Some((108, "Parameter not allowed.".into())));
+    assert_eq!(
+        s.next_error().unwrap(),
+        Some((108, "Parameter not allowed.".into()))
+    );
 }
 
 #[test]
@@ -81,7 +91,10 @@ fn nan_measurement_is_nan_not_an_error() {
 #[test]
 fn block_reply_is_unwrapped() {
     let mut s = scope(vec![(":WAVeform:SEND?", b"#14\x01\x00\xff\xff\n".to_vec())]);
-    assert_eq!(s.query_block(":WAVeform:SEND?", 4).unwrap(), vec![1, 0, 0xff, 0xff]);
+    assert_eq!(
+        s.query_block(":WAVeform:SEND?", 4).unwrap(),
+        vec![1, 0, 0xff, 0xff]
+    );
 }
 
 #[test]

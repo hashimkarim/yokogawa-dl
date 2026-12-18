@@ -67,7 +67,11 @@ unsafe fn copy_out(reply: &str, out: *mut c_char, out_len: usize) -> c_int {
         *out.add(n) = 0;
     }
     if n < bytes.len() {
-        set_error(format!("reply is {} bytes, buffer holds {}", bytes.len(), out_len - 1));
+        set_error(format!(
+            "reply is {} bytes, buffer holds {}",
+            bytes.len(),
+            out_len - 1
+        ));
         DL_ERR_BUFFER
     } else {
         DL_OK
@@ -117,7 +121,11 @@ pub unsafe extern "C" fn dl_set_timeout_ms(scope: *mut DlScope, ms: u32) -> c_in
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dl_identify(scope: *mut DlScope, out: *mut c_char, out_len: usize) -> c_int {
+pub unsafe extern "C" fn dl_identify(
+    scope: *mut DlScope,
+    out: *mut c_char,
+    out_len: usize,
+) -> c_int {
     match scope_or_fail!(scope).query("*IDN?") {
         Ok(reply) => unsafe { copy_out(&reply, out, out_len) },
         Err(e) => fail(e),
@@ -132,7 +140,9 @@ pub unsafe extern "C" fn dl_query(
     out_len: usize,
 ) -> c_int {
     let s = scope_or_fail!(scope);
-    let Some(command) = (unsafe { text(command) }) else { return argument("command is NULL or not UTF-8") };
+    let Some(command) = (unsafe { text(command) }) else {
+        return argument("command is NULL or not UTF-8");
+    };
     match s.query(command) {
         Ok(reply) => unsafe { copy_out(&reply, out, out_len) },
         Err(e) => fail(e),
@@ -142,15 +152,26 @@ pub unsafe extern "C" fn dl_query(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dl_write(scope: *mut DlScope, command: *const c_char) -> c_int {
     let s = scope_or_fail!(scope);
-    let Some(command) = (unsafe { text(command) }) else { return argument("command is NULL or not UTF-8") };
+    let Some(command) = (unsafe { text(command) }) else {
+        return argument("command is NULL or not UTF-8");
+    };
     s.set(command).map_or_else(fail, |()| DL_OK)
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dl_measure(scope: *mut DlScope, channel: u8, what: *const c_char, out: *mut f64) -> c_int {
+pub unsafe extern "C" fn dl_measure(
+    scope: *mut DlScope,
+    channel: u8,
+    what: *const c_char,
+    out: *mut f64,
+) -> c_int {
     let s = scope_or_fail!(scope);
-    let Some(name) = (unsafe { text(what) }) else { return argument("measurement is NULL or not UTF-8") };
-    let Some(m) = Measure::parse(name) else { return argument(&format!("unknown measurement {name:?}")) };
+    let Some(name) = (unsafe { text(what) }) else {
+        return argument("measurement is NULL or not UTF-8");
+    };
+    let Some(m) = Measure::parse(name) else {
+        return argument(&format!("unknown measurement {name:?}"));
+    };
     if out.is_null() {
         return argument("out is NULL");
     }
@@ -189,7 +210,11 @@ pub unsafe extern "C" fn dl_is_running(scope: *mut DlScope, running: *mut c_int)
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dl_capture(scope: *mut DlScope, channel: u8, out: *mut *mut DlWaveform) -> c_int {
+pub unsafe extern "C" fn dl_capture(
+    scope: *mut DlScope,
+    channel: u8,
+    out: *mut *mut DlWaveform,
+) -> c_int {
     let s = scope_or_fail!(scope);
     if out.is_null() {
         return argument("out is NULL");
