@@ -170,8 +170,8 @@ fn stamp() -> u64 {
 struct MeasureArgs {
     /// Channel 1-4.
     channel: u8,
-    /// Measurements: pp, max, min, rms, mean, freq, period, rise, fall,
-    /// width+, width-, duty, amplitude, high, low (the scope's own values).
+    /// Measurements: pp, max, min, high, low, rms, mean, sdev, freq, period,
+    /// rise, fall, pwid (positive width), nwid, duty (the scope's own values).
     items: Vec<String>,
 }
 
