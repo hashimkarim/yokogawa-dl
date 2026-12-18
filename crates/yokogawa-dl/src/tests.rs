@@ -180,3 +180,48 @@ fn setup_replays_a_channel_probe_before_its_vdiv() {
         vec![":CHAN2:PROB 100;DISP 1;VDIV 50.0E+00;LAB \"x;PROB 1\";UNIT \"\""]
     );
 }
+
+#[test]
+fn device_profiles_round_trip_through_toml() {
+    let path = std::env::temp_dir().join(format!("dl-devices-{}.toml", std::process::id()));
+    let mut devices = Devices::default();
+    let mut bench = Device::new("/dev/ttyUSB0", 57600);
+    bench.model = Some("701610".into());
+    bench.suffix = Some("-XX-X-X1/Z".into());
+    devices.devices.insert("bench".into(), bench);
+    devices.save(&path).unwrap();
+    let loaded = Devices::load(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(loaded, devices);
+    assert_eq!(loaded.get("bench").unwrap().product(), Some("DL1640"));
+    let err = loaded.get("lab").unwrap_err().to_string();
+    assert!(err.contains("bench"), "{err}");
+}
+
+#[test]
+fn a_missing_profile_file_is_empty() {
+    let path = std::env::temp_dir().join("dl-devices-does-not-exist.toml");
+    assert_eq!(Devices::load(&path).unwrap(), Devices::default());
+}
+
+#[test]
+fn drift_reports_changed_and_unrecorded_fields() {
+    let reported = Reported {
+        idn_model: "701630".into(),
+        firmware: "F1.12".into(),
+        options: "CH100kW,FLOPPY".into(),
+    };
+    let mut device = Device::new("/dev/ttyUSB0", 57600);
+    assert_eq!(reported.drift(&device).len(), 3);
+    reported.record(&mut device);
+    assert_eq!(reported.drift(&device), vec![]);
+    device.firmware = Some("F1.10".into());
+    assert_eq!(
+        reported.drift(&device),
+        vec![Drift {
+            field: "firmware",
+            recorded: Some("F1.10".into()),
+            reported: "F1.12".into()
+        }]
+    );
+}

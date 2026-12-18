@@ -3,18 +3,24 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use std::time::Duration;
 
-use yokogawa_dl::{Measure, Scope, Setup, to_csv_many};
+use yokogawa_dl::{Device, Devices, Measure, Scope, Setup, to_csv_many};
 
 /// Control a Yokogawa DL-series oscilloscope over RS-232.
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
-    /// Serial port of the USB-RS232 adapter.
-    #[arg(long, short, default_value = "/dev/ttyUSB0", env = "DL_PORT")]
-    port: String,
-    /// Baud rate; must match MISC > Remote Cntl on the scope.
-    #[arg(long, short, default_value_t = 57600, env = "DL_BAUD")]
-    baud: u32,
+    /// Serial port of the USB-RS232 adapter [default: the device profile's,
+    /// else /dev/ttyUSB0].
+    #[arg(long, short, env = "DL_PORT")]
+    port: Option<String>,
+    /// Baud rate; must match MISC > Remote Cntl on the scope [default: the
+    /// device profile's, else 57600].
+    #[arg(long, short, env = "DL_BAUD")]
+    baud: Option<u32>,
+    /// Device profile to use (see `dl device`). Warns if the scope reports a
+    /// different firmware or model than the profile recorded.
+    #[arg(long, short, env = "DL_DEVICE")]
+    device: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -71,6 +77,50 @@ enum Command {
     Start,
     /// Stop acquisition.
     Stop,
+    /// Named device profiles ($XDG_CONFIG_HOME/yokogawa-dl/devices.toml, or
+    /// DL_DEVICES).
+    Device {
+        #[command(subcommand)]
+        action: DeviceAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum DeviceAction {
+    /// List the profiles.
+    List,
+    /// Print a profile.
+    Show { name: String },
+    /// Add a profile for the scope on --port/--baud, recording the model,
+    /// firmware and options it reports.
+    Add {
+        name: String,
+        /// Model number from the rating plate, e.g. 701610.
+        #[arg(long)]
+        model: Option<String>,
+        /// Suffix code from the rating plate, e.g. -AC-F-J1/Z.
+        #[arg(long, allow_hyphen_values = true)]
+        suffix: Option<String>,
+        /// Serial number from the rating plate.
+        #[arg(long)]
+        serial: Option<String>,
+        #[arg(long)]
+        asset_tag: Option<String>,
+        #[arg(long)]
+        notes: Option<String>,
+        /// Do not query the scope.
+        #[arg(long)]
+        offline: bool,
+    },
+    /// Compare what the scope reports with the profile (exit 2 on a
+    /// difference). --record stores the reported values instead.
+    Check {
+        name: String,
+        #[arg(long)]
+        record: bool,
+    },
+    /// Delete a profile.
+    Remove { name: String },
 }
 
 fn main() -> ExitCode {
@@ -85,8 +135,50 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let mut scope = Scope::open_serial(&cli.port, cli.baud)?;
+    // Profiles are only read when asked for, so a broken file cannot stop
+    // plain commands.
+    let wants_profiles = cli.device.is_some() || matches!(cli.command, Command::Device { .. });
+    let devices_path = Devices::default_path().unwrap_or_default();
+    let devices = if wants_profiles {
+        if devices_path.as_os_str().is_empty() {
+            return Err("cannot find a config directory (set DL_DEVICES)".into());
+        }
+        Devices::load(&devices_path)?
+    } else {
+        Devices::default()
+    };
+    let profile = match &cli.device {
+        Some(name) => Some(devices.get(name)?.clone()),
+        None => None,
+    };
+    let port = cli
+        .port
+        .or_else(|| profile.as_ref().map(|d| d.port.clone()))
+        .unwrap_or_else(|| "/dev/ttyUSB0".into());
+    let baud = cli
+        .baud
+        .or(profile.as_ref().map(|d| d.baud))
+        .unwrap_or(57600);
+    if let Command::Device { action } = cli.command {
+        return device(action, devices, &devices_path, &port, baud);
+    }
+    let mut scope = Scope::open_serial(&port, baud)?;
+    if let Some(device) = &profile {
+        let id = scope.identify()?;
+        for (what, recorded, reported) in [
+            ("firmware", &device.firmware, &id.firmware),
+            ("model", &device.idn_model, &id.model),
+        ] {
+            if let Some(recorded) = recorded.as_ref().filter(|r| *r != reported) {
+                eprintln!(
+                    "dl: warning: {} reports {what} {reported}, profile recorded {recorded} (dl device check --record)",
+                    cli.device.as_deref().unwrap_or_default()
+                );
+            }
+        }
+    }
     match cli.command {
+        Command::Device { .. } => unreachable!("handled above"),
         Command::Idn => println!("{}", scope.identify()?),
         Command::Query { command } => println!("{}", scope.query(&command)?),
         Command::Write { command } => scope.set(&command)?,
@@ -200,6 +292,89 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             if !any {
                 println!("no errors");
             }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn device(
+    action: DeviceAction,
+    mut devices: Devices,
+    path: &std::path::Path,
+    port: &str,
+    baud: u32,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    match action {
+        DeviceAction::List => {
+            if devices.devices.is_empty() {
+                eprintln!("no profiles in {}", path.display());
+            }
+            for (name, d) in &devices.devices {
+                let product = d.product().unwrap_or("?");
+                let firmware = d.firmware.as_deref().unwrap_or("?");
+                println!(
+                    "{name}\t{product}\t{}\t{}\tfirmware {firmware}",
+                    d.port, d.baud
+                );
+            }
+        }
+        DeviceAction::Show { name } => {
+            let d = devices.get(&name)?;
+            let product = d.product().map(|p| format!(" ({p})")).unwrap_or_default();
+            println!("[devices.{name}]{product}");
+            print!("{}", toml::to_string_pretty(d)?);
+        }
+        DeviceAction::Add {
+            name,
+            model,
+            suffix,
+            serial,
+            asset_tag,
+            notes,
+            offline,
+        } => {
+            if devices.devices.contains_key(&name) {
+                return Err(format!(
+                    "profile {name:?} exists; edit {} or remove it first",
+                    path.display()
+                )
+                .into());
+            }
+            let mut d = Device::new(port, baud);
+            (d.model, d.suffix, d.serial, d.asset_tag, d.notes) =
+                (model, suffix, serial, asset_tag, notes);
+            if !offline {
+                Scope::open_serial(port, baud)?.reported()?.record(&mut d);
+            }
+            devices.devices.insert(name.clone(), d);
+            devices.save(path)?;
+            eprintln!("added {name} to {}", path.display());
+        }
+        DeviceAction::Check { name, record } => {
+            let d = devices.get(&name)?;
+            let reported = Scope::open_serial(&d.port, d.baud)?.reported()?;
+            let drift = reported.drift(d);
+            for x in &drift {
+                let recorded = x.recorded.as_deref().unwrap_or("nothing");
+                println!(
+                    "{}: recorded {recorded}, scope reports {}",
+                    x.field, x.reported
+                );
+            }
+            if drift.is_empty() {
+                println!("{name} matches its profile");
+            } else if record {
+                reported.record(devices.get_mut(&name)?);
+                devices.save(path)?;
+                println!("recorded");
+            } else {
+                return Ok(ExitCode::from(2));
+            }
+        }
+        DeviceAction::Remove { name } => {
+            devices.get(&name)?;
+            devices.devices.remove(&name);
+            devices.save(path)?;
         }
     }
     Ok(ExitCode::SUCCESS)

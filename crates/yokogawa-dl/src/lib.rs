@@ -17,6 +17,8 @@ use std::fmt;
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
+mod devices;
+pub use devices::{Device, Devices, Drift, Reported, product};
 mod screen;
 mod settings;
 mod setup;

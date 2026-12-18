@@ -84,6 +84,25 @@ target/release/dl write ":TIMebase:TDIV 2us" # reports the scope's error, if any
 `--port` / `DL_PORT` and `--baud` / `DL_BAUD` select the link (default
 `/dev/ttyUSB0`, 57600).
 
+### Device profiles
+
+A profile names a scope, its port and what its rating plate says, and records
+the model, firmware and options it reports. `*IDN?` cannot tell units apart
+(it always reports serial 0), so the name is the identity; the recorded
+replies only flag a firmware or option change.
+
+```sh
+dl device add bench --model 701610 --suffix -XX-X-X1/Z --serial 12AB34567 --asset-tag LAB-01
+dl device list
+dl -d bench wave 1 -o ch1.csv     # port and baud from the profile; warns on a firmware change
+dl device check bench             # exit 2 if the scope reports something else
+dl device check bench --record    # accept what it reports now
+```
+
+Profiles live in `$XDG_CONFIG_HOME/yokogawa-dl/devices.toml` (or
+`~/.config/...`; `DL_DEVICES` overrides). `--device` / `DL_DEVICE` selects one;
+an explicit `--port` or `--baud` still wins.
+
 ```rust
 let mut scope = yokogawa_dl::Scope::open_serial("/dev/ttyUSB0", 57600)?;
 scope.set_timebase(2e-6)?;
