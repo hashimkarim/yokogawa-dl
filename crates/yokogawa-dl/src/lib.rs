@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 mod waveform;
 pub use waveform::Waveform;
+pub use serialport;
 
 /// Everything that can go wrong talking to the scope.
 #[derive(Debug, thiserror::Error)]

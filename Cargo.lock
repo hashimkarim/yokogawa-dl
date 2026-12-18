@@ -389,3 +389,10 @@ dependencies = [
  "serialport",
  "thiserror",
 ]
+
+[[package]]
+name = "yokogawa-dl-c"
+version = "0.1.0"
+dependencies = [
+ "yokogawa-dl",
+]

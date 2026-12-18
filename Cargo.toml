@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/yokogawa-dl", "crates/dl-cli"]
+members = ["crates/yokogawa-dl", "crates/dl-cli", "crates/yokogawa-dl-c"]
 
 [workspace.package]
 version = "0.1.0"

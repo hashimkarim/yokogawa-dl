@@ -1,0 +1,13 @@
+[package]
+name = "yokogawa-dl-c"
+description = "C API for the yokogawa-dl library"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "yokogawa_dl"
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+yokogawa-dl = { path = "../yokogawa-dl" }
