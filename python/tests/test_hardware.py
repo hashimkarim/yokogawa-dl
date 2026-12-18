@@ -38,3 +38,31 @@ def test_closed_scope_raises(scope):
     scope.close()
     with pytest.raises(dl.DlError):
         scope.identify()
+
+
+def test_settings_round_trip_unchanged(scope):
+    """Writing back what the scope reports leaves the setup as found."""
+    for name in ("timebase", "trigger_mode", "trigger_source", "trigger_level",
+                 "trigger_slope", "trigger_position", "record_length",
+                 "acquire_mode", "high_resolution"):
+        value = getattr(scope, name)
+        setattr(scope, name, value)
+        assert getattr(scope, name) == value, name
+    for get, put in (("vdiv", "set_vdiv"), ("coupling", "set_coupling"),
+                     ("probe", "set_probe"), ("offset", "set_offset"),
+                     ("position", "set_position"), ("bandwidth", "set_bandwidth")):
+        value = getattr(scope, get)(1)
+        getattr(scope, put)(1, value)
+        assert getattr(scope, get)(1) == value, get
+
+
+def test_bad_keyword_is_a_value_error(scope):
+    with pytest.raises(ValueError):
+        scope.trigger_mode = "sometimes"
+
+
+def test_capture_many_shares_one_time_axis(scope):
+    waves = scope.capture_many([1, 2])
+    csv = dl.to_csv_many(waves)
+    assert csv.splitlines()[0] == "time_s,ch1_v,ch2_v"
+    assert len(csv.splitlines()) == len(waves[0]) + 1

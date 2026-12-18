@@ -340,6 +340,11 @@ impl<T: Read + Write> Scope<T> {
 
     /// Like [`Scope::capture`] for several channels, all from the same frozen
     /// record so their samples line up in time.
+    ///
+    /// A settings change clears the record, so stopping right after one can
+    /// freeze an empty record. If that happens on a running scope, this
+    /// restarts it, waits one record length plus 200 ms, and tries again until
+    /// the reply timeout runs out.
     pub fn capture_many(&mut self, channels: &[u8]) -> Result<Vec<Waveform>> {
         if channels.is_empty() {
             return Err(Error::Argument("no channels given".into()));
@@ -348,11 +353,26 @@ impl<T: Read + Write> Scope<T> {
         if was_running {
             self.stop()?;
         }
-        let waves = channels.iter().map(|&c| self.waveform(c)).collect();
+        let waves = self.read_frozen(channels, was_running);
         if was_running {
             self.start()?;
         }
         waves
+    }
+
+    fn read_frozen(&mut self, channels: &[u8], may_rerun: bool) -> Result<Vec<Waveform>> {
+        let deadline = Instant::now() + self.timeout;
+        loop {
+            match channels.iter().map(|&c| self.waveform(c)).collect() {
+                Err(Error::EmptyRecord) if may_rerun && Instant::now() < deadline => {
+                    let record = Duration::from_secs_f64((self.timebase()? * 10.0).max(0.0));
+                    self.start()?;
+                    std::thread::sleep(record + Duration::from_millis(200));
+                    self.stop()?;
+                }
+                other => return other,
+            }
+        }
     }
 
     /// Reads the record of one channel (1-4) as volts. The scope must be

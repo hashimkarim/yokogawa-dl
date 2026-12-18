@@ -130,3 +130,16 @@ fn single_without_a_trigger_reports_false() {
     );
     assert_eq!(s.trigger_mode().unwrap(), mode);
 }
+
+/// A settings write clears the record; a capture straight after one must
+/// still return data (it re-runs the scope until a record exists).
+#[test]
+#[ignore = "needs a running scope on DL_PORT"]
+fn capture_right_after_a_settings_write_returns_data() {
+    let mut s = open();
+    let rlen = s.record_length().unwrap();
+    s.set_record_length(rlen).unwrap();
+    let waves = s.capture_many(&[1, 2]).unwrap();
+    assert!(waves.iter().all(|w| !w.volts.is_empty()));
+    assert_eq!(waves[0].volts.len(), waves[1].volts.len());
+}

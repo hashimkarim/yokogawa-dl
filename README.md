@@ -31,10 +31,16 @@ the same command set should work, but their waveform scaling must be checked
   are bare values. Those settings only change the reply format.
 - A running DL1640 sends an **empty record**. `capture()` stops the scope if it
   is running, reads, then restarts it; `waveform()` alone expects it stopped.
+- A settings change clears the record. A capture straight after one re-runs
+  the scope until a record exists (up to the reply timeout).
+- For a fresh record tied to a trigger, use `single(wait)` (`:SSTart?`) and
+  then `capture()`. It leaves the trigger mode at SINGLE; set it back if needed.
 - Waveform reads change only the `:WAVeform` transfer settings (trace, WORD
   format, LSB-first, start/end).
 - A rejected command also pops an error box on the scope's screen; ESC clears
   it. The library reads the error queue after each setting and raises it.
+- Command syntax follows the DL1600 communication manual (IM 701610-17E).
+  A local Markdown copy can live in `docs/manual/` (gitignored: Yokogawa's copyright).
 - At 57600 baud a 2004-point record takes about 1.3 s including the setup
   queries. Long records scale with their size (about 2 bytes per point).
 
@@ -51,7 +57,10 @@ the same stopped record, and the hardware test below re-checks it.
 cargo build --release
 target/release/dl idn
 target/release/dl measure 1 pp rms freq
-target/release/dl wave 1 -o ch1.csv          # time_s,volts
+target/release/dl show                        # vertical, timebase, trigger, acquisition
+target/release/dl wave 1 2 -o ch12.csv       # time_s,ch1_v,ch2_v from one record
+target/release/dl wave 1 --single 5          # wait up to 5 s for a trigger, then read
+target/release/dl single 10                  # exit 2 if no trigger
 target/release/dl query ":TIMebase:TDIV?"
 target/release/dl write ":TIMebase:TDIV 2us" # reports the scope's error, if any
 ```
@@ -61,8 +70,14 @@ target/release/dl write ":TIMebase:TDIV 2us" # reports the scope's error, if any
 
 ```rust
 let mut scope = yokogawa_dl::Scope::open_serial("/dev/ttyUSB0", 57600)?;
-let wave = scope.capture(1)?;
-println!("{} V p-p", wave.peak_to_peak());
+scope.set_timebase(2e-6)?;
+scope.set_vdiv(1, 0.5)?;
+scope.set_trigger_source(yokogawa_dl::TriggerSource::Channel(1))?;
+scope.set_trigger_level(0.2)?;
+if scope.single(std::time::Duration::from_secs(5))? {
+    let wave = scope.capture(1)?;
+    println!("{} V p-p", wave.peak_to_peak());
+}
 ```
 
 ### C
@@ -74,7 +89,9 @@ cc -Icrates/yokogawa-dl-c/include crates/yokogawa-dl-c/examples/capture.c \
 ./capture /dev/ttyUSB0
 ```
 
-Functions return 0 or a negative `DL_ERR_*` code; `dl_last_error()` describes
+Settings come as `dl_<name>` / `dl_set_<name>` pairs; keyword settings use
+the scope's text (`"DC"`, `"AUTO"`, `"RISE"`). `examples/settings.c` round-trips
+them all. Functions return 0 or a negative `DL_ERR_*` code; `dl_last_error()` describes
 the failure. See `include/yokogawa_dl.h`.
 
 ### Python
@@ -88,7 +105,12 @@ pip install target/wheels/yokogawa_dl-*.whl
 import yokogawa_dl as dl
 with dl.Scope("/dev/ttyUSB0") as scope:
     print(scope.identify(), scope.measure(1, "pp"))
-    wave = scope.capture(1)          # .volts, .times(), .dt, .t0, .to_csv()
+    scope.timebase = 2e-6            # global settings are properties
+    scope.set_vdiv(1, 0.5)           # per-channel settings are methods
+    scope.trigger_level = 0.2
+    if scope.single(5.0):
+        wave = scope.capture(1)      # .volts, .times(), .dt, .t0, .to_csv()
+    ch12 = dl.to_csv_many(scope.capture_many([1, 2]))
 ```
 
 Errors: `TimeoutError` (no reply), `dl.ScopeError` (scope rejected a command),

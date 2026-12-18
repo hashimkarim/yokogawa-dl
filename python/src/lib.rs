@@ -7,7 +7,7 @@ use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyTimeoutError, PyValueError};
 use pyo3::prelude::*;
 
-use dl::{Error, Measure, Waveform as RsWaveform};
+use dl::{AcquireMode, Coupling, Error, Measure, Slope, TriggerMode, TriggerSource, Waveform as RsWaveform};
 
 type SerialScope = dl::Scope<Box<dyn dl::serialport::SerialPort>>;
 
@@ -138,6 +138,198 @@ impl Scope {
     fn capture(&self, py: Python<'_>, channel: u8) -> PyResult<Waveform> {
         self.with(py, move |s| s.capture(channel)).map(Waveform)
     }
+
+    /// Like capture() for several channels, all from one frozen record.
+    fn capture_many(&self, py: Python<'_>, channels: Vec<u8>) -> PyResult<Vec<Waveform>> {
+        let waves = self.with(py, move |s| s.capture_many(&channels))?;
+        Ok(waves.into_iter().map(Waveform).collect())
+    }
+
+    /// One single-trigger acquisition: arms the scope and waits up to
+    /// `seconds` for the trigger. Returns True if it triggered. Leaves the
+    /// trigger mode at "SING" and the scope stopped, ready for capture().
+    fn single(&self, py: Python<'_>, seconds: f64) -> PyResult<bool> {
+        if !(seconds.is_finite() && seconds > 0.0) {
+            return Err(PyValueError::new_err("seconds must be positive"));
+        }
+        self.with(py, move |s| s.single(Duration::from_secs_f64(seconds)))
+    }
+
+    // ---- global settings, as properties ----
+    // Keyword settings read back as the scope's keyword ("AUTO", "RISE", ...)
+    // and accept long names too ("normal", "single", "falling").
+
+    /// Seconds per division.
+    #[getter]
+    fn timebase(&self, py: Python<'_>) -> PyResult<f64> {
+        self.with(py, |s| s.timebase())
+    }
+    #[setter]
+    fn set_timebase(&self, py: Python<'_>, value: f64) -> PyResult<()> {
+        self.with(py, move |s| s.set_timebase(value))
+    }
+
+    /// Samples per second (read-only; follows the timebase).
+    #[getter]
+    fn sample_rate(&self, py: Python<'_>) -> PyResult<f64> {
+        self.with(py, |s| s.sample_rate())
+    }
+
+    /// "AUTO", "ALEV", "NORM", "SING" or "NSIN".
+    #[getter]
+    fn trigger_mode(&self, py: Python<'_>) -> PyResult<String> {
+        self.with(py, |s| s.trigger_mode()).map(|k| k.keyword().into())
+    }
+    #[setter]
+    fn set_trigger_mode(&self, py: Python<'_>, value: &str) -> PyResult<()> {
+        let k = keyword(TriggerMode::parse, value, "trigger mode")?;
+        self.with(py, move |s| s.set_trigger_mode(k))
+    }
+
+    /// "1"-"4", "EXT" or "LINE". Accepts an int channel too.
+    #[getter]
+    fn trigger_source(&self, py: Python<'_>) -> PyResult<String> {
+        self.with(py, |s| s.trigger_source()).map(|k| k.keyword())
+    }
+    #[setter]
+    fn set_trigger_source(&self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let text = value.str()?.to_string();
+        let k = keyword(TriggerSource::parse, &text, "trigger source")?;
+        self.with(py, move |s| s.set_trigger_source(k))
+    }
+
+    /// Trigger level in volts.
+    #[getter]
+    fn trigger_level(&self, py: Python<'_>) -> PyResult<f64> {
+        self.with(py, |s| s.trigger_level())
+    }
+    #[setter]
+    fn set_trigger_level(&self, py: Python<'_>, value: f64) -> PyResult<()> {
+        self.with(py, move |s| s.set_trigger_level(value))
+    }
+
+    /// "RISE", "FALL" or "BOTH".
+    #[getter]
+    fn trigger_slope(&self, py: Python<'_>) -> PyResult<String> {
+        self.with(py, |s| s.trigger_slope()).map(|k| k.keyword().into())
+    }
+    #[setter]
+    fn set_trigger_slope(&self, py: Python<'_>, value: &str) -> PyResult<()> {
+        let k = keyword(Slope::parse, value, "slope")?;
+        self.with(py, move |s| s.set_trigger_slope(k))
+    }
+
+    /// Trigger position, percent of the record (0-100).
+    #[getter]
+    fn trigger_position(&self, py: Python<'_>) -> PyResult<f64> {
+        self.with(py, |s| s.trigger_position())
+    }
+    #[setter]
+    fn set_trigger_position(&self, py: Python<'_>, value: f64) -> PyResult<()> {
+        self.with(py, move |s| s.set_trigger_position(value))
+    }
+
+    /// Record length in points.
+    #[getter]
+    fn record_length(&self, py: Python<'_>) -> PyResult<u64> {
+        self.with(py, |s| s.record_length())
+    }
+    #[setter]
+    fn set_record_length(&self, py: Python<'_>, value: u64) -> PyResult<()> {
+        self.with(py, move |s| s.set_record_length(value))
+    }
+
+    /// "NORM", "AVER" or "ENV".
+    #[getter]
+    fn acquire_mode(&self, py: Python<'_>) -> PyResult<String> {
+        self.with(py, |s| s.acquire_mode()).map(|k| k.keyword().into())
+    }
+    #[setter]
+    fn set_acquire_mode(&self, py: Python<'_>, value: &str) -> PyResult<()> {
+        let k = keyword(AcquireMode::parse, value, "acquire mode")?;
+        self.with(py, move |s| s.set_acquire_mode(k))
+    }
+
+    /// High-resolution mode (finer vertical steps, half the record length).
+    #[getter]
+    fn high_resolution(&self, py: Python<'_>) -> PyResult<bool> {
+        self.with(py, |s| s.high_resolution())
+    }
+    #[setter]
+    fn set_high_resolution(&self, py: Python<'_>, value: bool) -> PyResult<()> {
+        self.with(py, move |s| s.set_high_resolution(value))
+    }
+
+    // ---- per-channel settings, as get/set method pairs ----
+
+    /// Volts per division (includes the probe factor).
+    fn vdiv(&self, py: Python<'_>, channel: u8) -> PyResult<f64> {
+        self.with(py, move |s| s.vdiv(channel))
+    }
+    fn set_vdiv(&self, py: Python<'_>, channel: u8, volts_per_div: f64) -> PyResult<()> {
+        self.with(py, move |s| s.set_vdiv(channel, volts_per_div))
+    }
+
+    /// "AC", "DC" or "GND".
+    fn coupling(&self, py: Python<'_>, channel: u8) -> PyResult<String> {
+        self.with(py, move |s| s.coupling(channel)).map(|k| k.keyword().into())
+    }
+    fn set_coupling(&self, py: Python<'_>, channel: u8, coupling: &str) -> PyResult<()> {
+        let k = keyword(Coupling::parse, coupling, "coupling")?;
+        self.with(py, move |s| s.set_coupling(channel, k))
+    }
+
+    /// Probe attenuation: 1, 10, 100 or 1000.
+    fn probe(&self, py: Python<'_>, channel: u8) -> PyResult<u32> {
+        self.with(py, move |s| s.probe(channel))
+    }
+    fn set_probe(&self, py: Python<'_>, channel: u8, attenuation: u32) -> PyResult<()> {
+        self.with(py, move |s| s.set_probe(channel, attenuation))
+    }
+
+    /// Offset voltage.
+    fn offset(&self, py: Python<'_>, channel: u8) -> PyResult<f64> {
+        self.with(py, move |s| s.offset(channel))
+    }
+    fn set_offset(&self, py: Python<'_>, channel: u8, volts: f64) -> PyResult<()> {
+        self.with(py, move |s| s.set_offset(channel, volts))
+    }
+
+    /// Vertical position in divisions.
+    fn position(&self, py: Python<'_>, channel: u8) -> PyResult<f64> {
+        self.with(py, move |s| s.position(channel))
+    }
+    fn set_position(&self, py: Python<'_>, channel: u8, divisions: f64) -> PyResult<()> {
+        self.with(py, move |s| s.set_position(channel, divisions))
+    }
+
+    /// Input filter in hertz, or None for full bandwidth.
+    fn bandwidth(&self, py: Python<'_>, channel: u8) -> PyResult<Option<f64>> {
+        self.with(py, move |s| s.bandwidth(channel))
+    }
+    #[pyo3(signature = (channel, hertz))]
+    fn set_bandwidth(&self, py: Python<'_>, channel: u8, hertz: Option<f64>) -> PyResult<()> {
+        self.with(py, move |s| s.set_bandwidth(channel, hertz))
+    }
+
+    /// Whether the channel is displayed.
+    fn displayed(&self, py: Python<'_>, channel: u8) -> PyResult<bool> {
+        self.with(py, move |s| s.displayed(channel))
+    }
+    fn set_displayed(&self, py: Python<'_>, channel: u8, on: bool) -> PyResult<()> {
+        self.with(py, move |s| s.set_displayed(channel, on))
+    }
+}
+
+fn keyword<K>(parse: fn(&str) -> Option<K>, text: &str, what: &str) -> PyResult<K> {
+    parse(text).ok_or_else(|| PyValueError::new_err(format!("unknown {what} {text:?}")))
+}
+
+/// "time_s,ch1_v,..." CSV for waveforms from one record (capture_many).
+#[pyfunction]
+fn to_csv_many(waves: Vec<PyRef<'_, Waveform>>) -> PyResult<String> {
+    let rs: Vec<RsWaveform> = waves.iter().map(|w| w.0.clone()).collect();
+    dl::to_csv_many(&rs).ok_or_else(|| PyValueError::new_err("waveforms do not share one time axis"))
 }
 
 /// One channel's record in volts.
@@ -202,6 +394,7 @@ impl Waveform {
 fn yokogawa_dl(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Scope>()?;
     m.add_class::<Waveform>()?;
+    m.add_function(wrap_pyfunction!(to_csv_many, m)?)?;
     m.add("DlError", m.py().get_type::<DlError>())?;
     m.add("ScopeError", m.py().get_type::<ScopeError>())?;
     Ok(())

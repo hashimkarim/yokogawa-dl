@@ -65,6 +65,60 @@ int dl_is_running(dl_scope *scope, int *running);
  * Free the result with dl_waveform_free(). */
 int dl_capture(dl_scope *scope, uint8_t channel, dl_waveform **out);
 
+/* Like dl_capture for `count` channels, all from one frozen record. Fills
+ * out[0..count]; free each with dl_waveform_free(). Nothing is allocated on
+ * failure. */
+int dl_capture_many(dl_scope *scope, const uint8_t *channels, size_t count, dl_waveform **out);
+
+/* One single-trigger acquisition: arms the scope and waits up to `seconds`
+ * (100 ms steps). *triggered is 1 if it triggered. Leaves the trigger mode at
+ * SINGLE and the scope stopped, ready for dl_capture(). */
+int dl_single(dl_scope *scope, double seconds, int *triggered);
+
+/* ---- settings ----
+ * Numbers: dl_<name> reads, dl_set_<name> writes. Keywords are the scope's
+ * text: coupling "AC"/"DC"/"GND"; trigger mode "AUTO"/"ALEV"/"NORM"/"SING"/
+ * "NSIN"; trigger source "1".."4"/"EXT"/"LINE"; slope "RISE"/"FALL"/"BOTH";
+ * acquire mode "NORM"/"AVER"/"ENV". Setters accept long names too
+ * ("normal", "single", ...). A value the scope rejects returns DL_ERR_SCOPE. */
+int dl_timebase(dl_scope *scope, double *seconds_per_div);
+int dl_set_timebase(dl_scope *scope, double seconds_per_div);
+int dl_sample_rate(dl_scope *scope, double *samples_per_second);
+
+int dl_vdiv(dl_scope *scope, uint8_t channel, double *volts_per_div);
+int dl_set_vdiv(dl_scope *scope, uint8_t channel, double volts_per_div);
+int dl_offset(dl_scope *scope, uint8_t channel, double *volts);
+int dl_set_offset(dl_scope *scope, uint8_t channel, double volts);
+int dl_position(dl_scope *scope, uint8_t channel, double *divisions);
+int dl_set_position(dl_scope *scope, uint8_t channel, double divisions);
+int dl_probe(dl_scope *scope, uint8_t channel, uint32_t *attenuation);
+int dl_set_probe(dl_scope *scope, uint8_t channel, uint32_t attenuation);
+/* 0 Hz means full bandwidth. */
+int dl_bandwidth(dl_scope *scope, uint8_t channel, double *hertz);
+int dl_set_bandwidth(dl_scope *scope, uint8_t channel, double hertz);
+int dl_coupling(dl_scope *scope, uint8_t channel, char *out, size_t out_len);
+int dl_set_coupling(dl_scope *scope, uint8_t channel, const char *coupling);
+
+int dl_trigger_mode(dl_scope *scope, char *out, size_t out_len);
+int dl_set_trigger_mode(dl_scope *scope, const char *mode);
+int dl_trigger_source(dl_scope *scope, char *out, size_t out_len);
+int dl_set_trigger_source(dl_scope *scope, const char *source);
+int dl_trigger_slope(dl_scope *scope, char *out, size_t out_len);
+int dl_set_trigger_slope(dl_scope *scope, const char *slope);
+int dl_trigger_level(dl_scope *scope, double *volts);
+int dl_set_trigger_level(dl_scope *scope, double volts);
+/* Percent of the record, 0-100. */
+int dl_trigger_position(dl_scope *scope, double *percent);
+int dl_set_trigger_position(dl_scope *scope, double percent);
+
+int dl_record_length(dl_scope *scope, uint64_t *points);
+int dl_set_record_length(dl_scope *scope, uint64_t points);
+int dl_acquire_mode(dl_scope *scope, char *out, size_t out_len);
+int dl_set_acquire_mode(dl_scope *scope, const char *mode);
+int dl_high_resolution(dl_scope *scope, int *on);
+int dl_set_high_resolution(dl_scope *scope, int on);
+
+uint8_t dl_waveform_channel(const dl_waveform *wave);
 size_t dl_waveform_len(const dl_waveform *wave);
 /* dl_waveform_len() samples in volts; owned by the waveform. */
 const double *dl_waveform_volts(const dl_waveform *wave);
