@@ -144,18 +144,66 @@ fn capture_right_after_a_settings_write_returns_data() {
     assert_eq!(waves[0].volts.len(), waves[1].volts.len());
 }
 
-/// Replaying the current setup unchanged applies every group and leaves the
-/// setup and run state as they were.
+/// Changes settings that interact (probe rescales V/div; counts need a
+/// stopped scope), restores, and expects the saved setup back, from both run
+/// states. Leaves the setup and run state as they were.
 #[test]
 #[ignore = "needs a scope on DL_PORT"]
-fn setup_restore_replays_every_group() {
+fn setup_restore_undoes_changes_running_and_stopped() {
+    use yokogawa_dl::{AcquireMode, TriggerMode};
     let mut s = open();
     let was_running = s.is_running().unwrap();
-    let before = s.setup().unwrap();
-    assert!(before.groups.len() > 10, "{before:?}");
-    assert_eq!(s.restore_setup(&before).unwrap(), vec![]);
-    assert_eq!(s.setup().unwrap(), before);
-    assert_eq!(s.is_running().unwrap(), was_running);
+    let saved = s.setup().unwrap();
+    assert!(saved.groups.len() > 10, "{saved:?}");
+    for running in [true, false] {
+        let probe = if s.probe(1).unwrap() == 10 { 100 } else { 10 };
+        let tdiv = s.timebase().unwrap();
+        s.set_timebase(if tdiv < 1e-3 { tdiv * 2.0 } else { tdiv / 2.0 })
+            .unwrap();
+        s.set_probe(1, probe).unwrap();
+        let vdiv = s.vdiv(1).unwrap();
+        s.set_vdiv(1, vdiv / 2.0).unwrap();
+        let level = s.trigger_level().unwrap();
+        s.set_trigger_level(if level == 0.0 { vdiv } else { level / 2.0 })
+            .unwrap();
+        let rlen = s.record_length().unwrap();
+        s.set_record_length(if rlen == 1000 { 10_000 } else { 1000 })
+            .unwrap();
+        let mode = s.acquire_mode().unwrap();
+        s.set_acquire_mode(if mode == AcquireMode::Average {
+            AcquireMode::Normal
+        } else {
+            AcquireMode::Average
+        })
+        .unwrap();
+        let shown = s.displayed(2).unwrap();
+        s.set_displayed(2, !shown).unwrap();
+        let tmode = s.trigger_mode().unwrap();
+        s.set_trigger_mode(if tmode == TriggerMode::Normal {
+            TriggerMode::Auto
+        } else {
+            TriggerMode::Normal
+        })
+        .unwrap();
+        assert_ne!(s.setup().unwrap(), saved);
+        // Set the run state last: writing the trigger mode starts acquisition.
+        if running {
+            s.start().unwrap()
+        } else {
+            s.stop().unwrap()
+        }
+
+        assert_eq!(
+            s.restore_setup(&saved).unwrap(),
+            vec![],
+            "running {running}"
+        );
+        assert_eq!(s.setup().unwrap(), saved, "running {running}");
+        assert_eq!(s.is_running().unwrap(), running);
+    }
+    if was_running {
+        s.start().unwrap()
+    }
 }
 
 #[test]

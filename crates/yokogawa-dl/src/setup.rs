@@ -70,11 +70,47 @@ impl Setup {
 
 /// `:TRIG:SOUR <src>;...` is the simple trigger source, which must be
 /// spelled `:TRIG:SIMP:SOUR`. `:TRIG:SOUR:CHAN...` (enhanced) is left alone.
+/// A channel's probe rescales its V/div, so `PROB` goes first in a channel
+/// group; replayed in `*LRN?` order, `VDIV` would come back scaled.
 fn fix_group(group: &str) -> String {
-    match group.strip_prefix(":TRIG:SOUR ") {
-        Some(rest) => format!(":TRIG:SIMP:SOUR {rest}"),
-        None => group.to_string(),
+    if let Some(rest) = group.strip_prefix(":TRIG:SOUR ") {
+        return format!(":TRIG:SIMP:SOUR {rest}");
     }
+    if group.starts_with(":CHAN") {
+        return probe_first(group);
+    }
+    group.to_string()
+}
+
+fn probe_first(group: &str) -> String {
+    let first_space = group.find(' ').unwrap_or(group.len());
+    let Some(colon) = group[..first_space].rfind(':') else {
+        return group.to_string();
+    };
+    let (header, body) = group.split_at(colon + 1);
+    let mut items = split_unquoted(body, ';');
+    let Some(i) = items.iter().position(|item| item.starts_with("PROB ")) else {
+        return group.to_string();
+    };
+    let probe = items.remove(i);
+    items.insert(0, probe);
+    format!("{header}{}", items.join(";"))
+}
+
+fn split_unquoted(text: &str, sep: char) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut quoted = false;
+    for (i, c) in text.char_indices() {
+        if c == '"' {
+            quoted = !quoted;
+        } else if c == sep && !quoted {
+            parts.push(&text[start..i]);
+            start = i + 1;
+        }
+    }
+    parts.push(&text[start..]);
+    parts
 }
 
 impl<T: Read + Write> Scope<T> {
@@ -92,8 +128,7 @@ impl<T: Read + Write> Scope<T> {
     /// list means the whole setup applied.
     ///
     /// The acquisition counts only accept writes while stopped (884
-    /// otherwise), so a running scope is stopped for the replay and started
-    /// again afterwards.
+    /// otherwise), so the replay runs stopped and the run state is put back.
     pub fn restore_setup(&mut self, setup: &Setup) -> Result<Vec<RejectedGroup>> {
         let was_running = self.is_running()?;
         if was_running {
@@ -121,8 +156,12 @@ impl<T: Read + Write> Scope<T> {
             Ok::<_, Error>(rejected)
         })();
         self.timeout = old;
+        // Writing :TRIG:MODE starts acquisition, so a stopped scope is
+        // stopped again.
         if was_running {
             self.start()?;
+        } else {
+            self.stop()?;
         }
         result
     }

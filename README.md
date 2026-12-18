@@ -42,8 +42,12 @@ the same command set should work, but their waveform scaling must be checked
   and TRIGger groups) and `restore_setup()` replays it group by group (about
   13 s), returning any group the scope refused. F1.12 writes the simple
   trigger source as `:TRIG:SOUR`, which it then rejects; the library rewrites
-  it to `:TRIG:SIMP:SOUR`. The acquisition counts only accept writes while
-  stopped, so restore stops a running scope and restarts it.
+  it to `:TRIG:SIMP:SOUR`, and replays each channel's probe before its V/div
+  (a probe change rescales V/div). The acquisition counts only accept writes
+  while stopped, so restore runs stopped and puts the run state back. It
+  covers only those four groups: measurements, zoom and math are not saved.
+- Writing the trigger mode (`set_trigger_mode`, `:TRIGger:MODE`) starts
+  acquisition, even when the mode is unchanged.
 - Waveform reads change only the `:WAVeform` transfer settings (trace, WORD
   format, LSB-first, start/end).
 - A rejected command also pops an error box on the scope's screen; ESC clears

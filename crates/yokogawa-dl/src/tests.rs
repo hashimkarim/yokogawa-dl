@@ -170,3 +170,13 @@ fn setup_splits_into_absolute_groups_and_fixes_the_trigger_source() {
     );
     assert_eq!(Setup::parse(&s.to_text()), s);
 }
+
+/// The probe rescales V/div, so it must be replayed before VDIV.
+#[test]
+fn setup_replays_a_channel_probe_before_its_vdiv() {
+    let s = Setup::parse(":CHAN2:DISP 1;VDIV 50.0E+00;LAB \"x;PROB 1\";PROB 100;UNIT \"\"\n");
+    assert_eq!(
+        s.groups,
+        vec![":CHAN2:PROB 100;DISP 1;VDIV 50.0E+00;LAB \"x;PROB 1\";UNIT \"\""]
+    );
+}
