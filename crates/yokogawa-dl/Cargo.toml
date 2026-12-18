@@ -1,0 +1,10 @@
+[package]
+name = "yokogawa-dl"
+description = "Remote control of Yokogawa DL-series oscilloscopes (DL1640 tested) over RS-232"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serialport = { version = "4.10", default-features = false }
+thiserror = "2"

@@ -1,0 +1,113 @@
+use super::*;
+use std::collections::VecDeque;
+
+/// A fake scope: replies to known queries from a script and records what was sent.
+struct Fake {
+    sent: Vec<u8>,
+    replies: Vec<(&'static str, Vec<u8>)>,
+    out: VecDeque<u8>,
+}
+
+impl Fake {
+    fn new(replies: Vec<(&'static str, Vec<u8>)>) -> Fake {
+        Fake { sent: Vec::new(), replies, out: VecDeque::new() }
+    }
+}
+
+impl Write for Fake {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.sent.extend_from_slice(buf);
+        while let Some(i) = self.sent.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = self.sent.drain(..=i).collect();
+            let line = String::from_utf8_lossy(&line[..line.len() - 1]).to_string();
+            if let Some((_, reply)) = self.replies.iter().find(|(q, _)| *q == line) {
+                self.out.extend(reply.iter().copied());
+            }
+        }
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Read for Fake {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.out.is_empty() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        let n = buf.len().min(self.out.len());
+        for b in buf.iter_mut().take(n) {
+            *b = self.out.pop_front().unwrap();
+        }
+        Ok(n)
+    }
+}
+
+fn scope(replies: Vec<(&'static str, Vec<u8>)>) -> Scope<Fake> {
+    let mut s = Scope::new(Fake::new(replies)).unwrap();
+    s.set_timeout(Duration::from_millis(100));
+    s
+}
+
+#[test]
+fn identify_parses_the_real_dl1640_reply() {
+    let mut s = scope(vec![("*IDN?", b"YOKOGAWA,701630,0,F1.12\n".to_vec())]);
+    let id = s.identify().unwrap();
+    assert_eq!(id.model, "701630");
+    assert_eq!(id.firmware, "F1.12");
+}
+
+#[test]
+fn scope_errors_surface_after_a_rejected_setting() {
+    let mut s = scope(vec![(":STATus:ERRor?", b"108,\"Parameter not allowed.\"\n".to_vec())]);
+    // The fake keeps answering 108, so check() would loop; next_error is the unit under test.
+    assert_eq!(s.next_error().unwrap(), Some((108, "Parameter not allowed.".into())));
+}
+
+#[test]
+fn empty_error_queue_is_none() {
+    let mut s = scope(vec![(":STATus:ERRor?", b"0,\"No error\"\n".to_vec())]);
+    assert_eq!(s.next_error().unwrap(), None);
+    s.check().unwrap();
+}
+
+#[test]
+fn nan_measurement_is_nan_not_an_error() {
+    let mut s = scope(vec![(":MEASure:CHANnel1:FREQ:VALue?", b"NAN\n".to_vec())]);
+    assert!(s.measure(1, Measure::Frequency).unwrap().is_nan());
+}
+
+#[test]
+fn block_reply_is_unwrapped() {
+    let mut s = scope(vec![(":WAVeform:SEND?", b"#14\x01\x00\xff\xff\n".to_vec())]);
+    assert_eq!(s.query_block(":WAVeform:SEND?", 4).unwrap(), vec![1, 0, 0xff, 0xff]);
+}
+
+#[test]
+fn silence_is_a_timeout() {
+    let mut s = scope(vec![]);
+    assert!(matches!(s.query("*IDN?"), Err(Error::Timeout(_))));
+}
+
+#[test]
+fn commands_with_line_breaks_are_refused() {
+    let mut s = scope(vec![]);
+    assert!(matches!(s.write("*RST\n:STOP"), Err(Error::Argument(_))));
+}
+
+#[test]
+fn measure_names_parse() {
+    assert_eq!(Measure::parse("pp"), Some(Measure::PeakToPeak));
+    assert_eq!(Measure::parse("PTOP"), Some(Measure::PeakToPeak));
+    assert_eq!(Measure::parse("freq"), Some(Measure::Frequency));
+    assert_eq!(Measure::parse("bogus"), None);
+}
+
+#[test]
+fn waveform_scaling_and_time_axis() {
+    let w = Waveform::from_raw(1, &[0, 3072, -3072], 2.0, 0.5, 1e6, 1.0);
+    assert_eq!(w.volts, vec![0.5, 2.5, -1.5]);
+    assert_eq!(w.time(1), 0.0);
+    assert_eq!(w.peak_to_peak(), 4.0);
+}

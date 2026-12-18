@@ -1,0 +1,14 @@
+[package]
+name = "dl-cli"
+description = "Command-line tool for Yokogawa DL-series oscilloscopes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "dl"
+path = "src/main.rs"
+
+[dependencies]
+yokogawa-dl = { path = "../yokogawa-dl" }
+clap = { version = "4", features = ["derive", "env"] }

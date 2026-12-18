@@ -1,0 +1,70 @@
+/// Raw WORD counts per `:WAVeform:RANGe` unit: volts = range * raw / DIVISOR + offset.
+/// On a DL1640 one ADC step is 128 counts and a division is 24 steps; checked
+/// against the scope's own MAX/MIN/RMS readings of the same stopped record.
+pub const DIVISOR: f64 = 3072.0;
+
+/// One channel's record, scaled to volts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Waveform {
+    pub channel: u8,
+    /// Seconds between samples.
+    pub dt: f64,
+    /// Time of sample 0 relative to the trigger (negative: before it).
+    pub t0: f64,
+    pub volts: Vec<f64>,
+    /// The raw signed counts as sent, for re-scaling or archiving.
+    pub raw: Vec<i16>,
+    pub range: f64,
+    pub offset: f64,
+}
+
+impl Waveform {
+    /// Builds a waveform from the scope's raw counts and its transfer settings.
+    /// `trigger` is the trigger position in samples from the record start.
+    pub fn from_raw(channel: u8, raw: &[i16], range: f64, offset: f64, sample_rate: f64, trigger: f64) -> Waveform {
+        let dt = 1.0 / sample_rate;
+        Waveform {
+            channel,
+            dt,
+            t0: -trigger * dt,
+            volts: raw.iter().map(|&r| range * r as f64 / DIVISOR + offset).collect(),
+            raw: raw.to_vec(),
+            range,
+            offset,
+        }
+    }
+
+    /// Time of sample `i` relative to the trigger.
+    pub fn time(&self, i: usize) -> f64 {
+        self.t0 + i as f64 * self.dt
+    }
+
+    pub fn max(&self) -> f64 {
+        self.volts.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+    }
+
+    pub fn min(&self) -> f64 {
+        self.volts.iter().copied().fold(f64::INFINITY, f64::min)
+    }
+
+    pub fn peak_to_peak(&self) -> f64 {
+        self.max() - self.min()
+    }
+
+    pub fn rms(&self) -> f64 {
+        if self.volts.is_empty() {
+            return f64::NAN;
+        }
+        (self.volts.iter().map(|v| v * v).sum::<f64>() / self.volts.len() as f64).sqrt()
+    }
+
+    /// `time,volts` lines with a header, for spreadsheets and plotting tools.
+    pub fn to_csv(&self) -> String {
+        let mut out = String::with_capacity(self.volts.len() * 24);
+        out.push_str("time_s,volts\n");
+        for (i, v) in self.volts.iter().enumerate() {
+            out.push_str(&format!("{:.6e},{:.6e}\n", self.time(i), v));
+        }
+        out
+    }
+}

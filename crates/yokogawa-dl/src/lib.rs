@@ -1,0 +1,403 @@
+//! Remote control of Yokogawa DL-series oscilloscopes over RS-232.
+//!
+//! Tested on a DL1640 (model 701630, firmware F1.12). The scope's
+//! `MISC > Remote Cntl` menu must match the port settings: the defaults here
+//! are 57600 baud, 8-NO-1, no handshake, LF terminator. A PC-side USB-serial
+//! adapter needs a null-modem adapter in front of the scope.
+//!
+//! ```no_run
+//! let mut scope = yokogawa_dl::Scope::open_serial("/dev/ttyUSB0", 57600)?;
+//! println!("{}", scope.identify()?);
+//! let wave = scope.capture(1)?;
+//! println!("{} points, {} V p-p", wave.volts.len(), wave.peak_to_peak());
+//! # Ok::<(), yokogawa_dl::Error>(())
+//! ```
+
+use std::fmt;
+use std::io::{Read, Write};
+use std::time::{Duration, Instant};
+
+mod waveform;
+pub use waveform::Waveform;
+
+/// Everything that can go wrong talking to the scope.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("serial port: {0}")]
+    Serial(#[from] serialport::Error),
+    #[error("i/o: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("no reply within {0:?} (check baud, null-modem and terminator)")]
+    Timeout(Duration),
+    #[error("unexpected reply to {command:?}: {reply:?}")]
+    Parse { command: String, reply: String },
+    #[error("scope error {code}: {message}")]
+    Scope { code: i32, message: String },
+    #[error("the scope sent an empty record (is acquisition running? use capture())")]
+    EmptyRecord,
+    #[error("invalid argument: {0}")]
+    Argument(String),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// The reply to `*IDN?`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identity {
+    pub maker: String,
+    pub model: String,
+    pub serial: String,
+    pub firmware: String,
+}
+
+impl fmt::Display for Identity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {} (serial {}, firmware {})", self.maker, self.model, self.serial, self.firmware)
+    }
+}
+
+/// Automated measurements, by the scope's own mnemonic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Measure {
+    PeakToPeak,
+    Rms,
+    Average,
+    Max,
+    Min,
+    High,
+    Low,
+    Frequency,
+    Period,
+    Rise,
+    Fall,
+    PositiveWidth,
+    NegativeWidth,
+    Duty,
+    StdDev,
+}
+
+impl Measure {
+    pub const ALL: [Measure; 15] = [
+        Measure::PeakToPeak,
+        Measure::Rms,
+        Measure::Average,
+        Measure::Max,
+        Measure::Min,
+        Measure::High,
+        Measure::Low,
+        Measure::Frequency,
+        Measure::Period,
+        Measure::Rise,
+        Measure::Fall,
+        Measure::PositiveWidth,
+        Measure::NegativeWidth,
+        Measure::Duty,
+        Measure::StdDev,
+    ];
+
+    /// The command mnemonic, as in `:MEASure:CHANnel1:<mnemonic>:VALue?`.
+    pub fn mnemonic(self) -> &'static str {
+        match self {
+            Measure::PeakToPeak => "PTOP",
+            Measure::Rms => "RMS",
+            Measure::Average => "AVER",
+            Measure::Max => "MAX",
+            Measure::Min => "MIN",
+            Measure::High => "HIGH",
+            Measure::Low => "LOW",
+            Measure::Frequency => "FREQ",
+            Measure::Period => "PER",
+            Measure::Rise => "RISE",
+            Measure::Fall => "FALL",
+            Measure::PositiveWidth => "PWID",
+            Measure::NegativeWidth => "NWID",
+            Measure::Duty => "DUTY",
+            Measure::StdDev => "SDEV",
+        }
+    }
+
+    /// Parses a mnemonic or a friendly name (`ptop`, `pp`, `rms`, `freq`, ...).
+    pub fn parse(name: &str) -> Option<Measure> {
+        let n = name.to_ascii_lowercase();
+        let found = match n.as_str() {
+            "pp" | "p-p" | "peak-to-peak" => Measure::PeakToPeak,
+            "mean" | "avg" | "average" => Measure::Average,
+            "frequency" => Measure::Frequency,
+            "period" => Measure::Period,
+            "stddev" | "sdev" => Measure::StdDev,
+            _ => return Measure::ALL.into_iter().find(|m| m.mnemonic().eq_ignore_ascii_case(&n)),
+        };
+        Some(found)
+    }
+}
+
+/// One scope connection. `T` is the byte stream: a serial port in practice,
+/// anything `Read + Write` in tests.
+pub struct Scope<T: Read + Write> {
+    io: T,
+    timeout: Duration,
+    baud: u32,
+    pending: Vec<u8>,
+}
+
+impl Scope<Box<dyn serialport::SerialPort>> {
+    /// Opens a serial port (8-N-1, no flow control) and prepares the scope.
+    pub fn open_serial(path: &str, baud: u32) -> Result<Self> {
+        let port = serialport::new(path, baud)
+            .data_bits(serialport::DataBits::Eight)
+            .parity(serialport::Parity::None)
+            .stop_bits(serialport::StopBits::One)
+            .flow_control(serialport::FlowControl::None)
+            .timeout(Duration::from_millis(50))
+            .open()?;
+        let mut scope = Scope::new(port)?;
+        scope.baud = baud;
+        Ok(scope)
+    }
+}
+
+impl<T: Read + Write> Scope<T> {
+    /// Wraps an open stream, clears the scope's input buffer and switches
+    /// replies to bare values (`:COMMunicate:HEADer OFF`, `VERBose OFF`).
+    /// Those two settings only change the reply format, never acquisition.
+    pub fn new(io: T) -> Result<Self> {
+        let mut scope = Scope { io, timeout: Duration::from_secs(3), baud: 57600, pending: Vec::new() };
+        scope.io.write_all(b"\n")?;
+        scope.drain()?;
+        scope.write(":COMMunicate:HEADer OFF;VERBose OFF")?;
+        Ok(scope)
+    }
+
+    /// How long to wait for a text reply (default 3 s). Waveform transfers
+    /// add time for their size on top of this.
+    pub fn set_timeout(&mut self, timeout: Duration) {
+        self.timeout = timeout;
+    }
+
+    /// Sends one command line. The LF terminator is added here.
+    pub fn write(&mut self, command: &str) -> Result<()> {
+        if command.contains(['\n', '\r']) {
+            return Err(Error::Argument("command must not contain CR or LF".into()));
+        }
+        self.io.write_all(command.as_bytes())?;
+        self.io.write_all(b"\n")?;
+        self.io.flush()?;
+        Ok(())
+    }
+
+    /// Sends a query and returns its reply line without the terminator.
+    pub fn query(&mut self, command: &str) -> Result<String> {
+        self.write(command)?;
+        let line = self.read_line(self.timeout)?;
+        Ok(String::from_utf8_lossy(&line).trim().to_string())
+    }
+
+    /// Sends a query whose reply is an IEEE 488.2 definite-length block
+    /// (`#<n><length><data>`) and returns the data bytes.
+    pub fn query_block(&mut self, command: &str, expected_len: usize) -> Result<Vec<u8>> {
+        self.write(command)?;
+        // 10 bits per byte on the wire, plus slack for the scope to start sending.
+        let wire = Duration::from_secs_f64(expected_len as f64 * 10.0 / self.baud as f64);
+        let deadline = Instant::now() + self.timeout + wire * 2;
+        let head = self.read_exact(2, deadline)?;
+        if head[0] != b'#' || !head[1].is_ascii_digit() || head[1] == b'0' {
+            return Err(Error::Parse { command: command.into(), reply: String::from_utf8_lossy(&head).into() });
+        }
+        let digits = (head[1] - b'0') as usize;
+        let len_text = self.read_exact(digits, deadline)?;
+        let len: usize = std::str::from_utf8(&len_text)
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| Error::Parse { command: command.into(), reply: String::from_utf8_lossy(&len_text).into() })?;
+        let data = self.read_exact(len, deadline)?;
+        // The block is followed by the terminator.
+        self.read_line(Duration::from_millis(500))?;
+        Ok(data)
+    }
+
+    /// `*IDN?`
+    pub fn identify(&mut self) -> Result<Identity> {
+        let reply = self.query("*IDN?")?;
+        let parts: Vec<&str> = reply.split(',').map(str::trim).collect();
+        match parts.as_slice() {
+            [maker, model, serial, firmware] => Ok(Identity {
+                maker: maker.to_string(),
+                model: model.to_string(),
+                serial: serial.to_string(),
+                firmware: firmware.to_string(),
+            }),
+            _ => Err(Error::Parse { command: "*IDN?".into(), reply }),
+        }
+    }
+
+    /// Pops the oldest entry from the scope's error queue (`:STATus:ERRor?`).
+    /// `None` means the queue is empty.
+    pub fn next_error(&mut self) -> Result<Option<(i32, String)>> {
+        let reply = self.query(":STATus:ERRor?")?;
+        let (code, message) = reply
+            .split_once(',')
+            .ok_or_else(|| Error::Parse { command: ":STATus:ERRor?".into(), reply: reply.clone() })?;
+        let code: i32 = code
+            .trim()
+            .parse()
+            .map_err(|_| Error::Parse { command: ":STATus:ERRor?".into(), reply: reply.clone() })?;
+        let message = message.trim().trim_matches('"').to_string();
+        Ok(if code == 0 { None } else { Some((code, message)) })
+    }
+
+    /// Fails with the first queued scope error, after emptying the queue.
+    pub fn check(&mut self) -> Result<()> {
+        let mut first = None;
+        while let Some(err) = self.next_error()? {
+            first.get_or_insert(err);
+        }
+        match first {
+            Some((code, message)) => Err(Error::Scope { code, message }),
+            None => Ok(()),
+        }
+    }
+
+    /// Sends a setting command, then fails if the scope rejected it.
+    pub fn set(&mut self, command: &str) -> Result<()> {
+        self.write(command)?;
+        self.check()
+    }
+
+    /// Reads a number reply (`4.1666667E+00`). The scope answers `NAN` for a
+    /// measurement it cannot make; that comes back as `f64::NAN`.
+    pub fn query_f64(&mut self, command: &str) -> Result<f64> {
+        let reply = self.query(command)?;
+        let value = reply.split_whitespace().last().unwrap_or("");
+        if value.eq_ignore_ascii_case("nan") || value.starts_with('*') {
+            return Ok(f64::NAN);
+        }
+        value.parse().map_err(|_| Error::Parse { command: command.into(), reply })
+    }
+
+    /// One automated measurement value for a channel (1-4). The measurement
+    /// must be switched on in the scope's measure menu to be valid.
+    pub fn measure(&mut self, channel: u8, what: Measure) -> Result<f64> {
+        check_channel(channel)?;
+        self.query_f64(&format!(":MEASure:CHANnel{channel}:{}:VALue?", what.mnemonic()))
+    }
+
+    /// Starts acquisition (`:STARt`).
+    pub fn start(&mut self) -> Result<()> {
+        self.set(":STARt")
+    }
+
+    /// Stops acquisition (`:STOP`), freezing the record for a clean transfer.
+    pub fn stop(&mut self) -> Result<()> {
+        self.set(":STOP")
+    }
+
+    /// Whether acquisition is running (bit 0 of `:STATus:CONDition?`).
+    pub fn is_running(&mut self) -> Result<bool> {
+        Ok(self.query_f64(":STATus:CONDition?")? as u32 & 1 == 1)
+    }
+
+    /// Stops the scope if it is running, reads one channel's record, and
+    /// restores the run state, even when the read fails.
+    pub fn capture(&mut self, channel: u8) -> Result<Waveform> {
+        let was_running = self.is_running()?;
+        if was_running {
+            self.stop()?;
+        }
+        let wave = self.waveform(channel);
+        if was_running {
+            self.start()?;
+        }
+        wave
+    }
+
+    /// Reads the record of one channel (1-4) as volts. The scope must be
+    /// stopped: a running DL1640 sends an empty record. [`Scope::capture`]
+    /// handles that. Changes only the `:WAVeform` transfer settings (trace,
+    /// format, byte order, start/end).
+    pub fn waveform(&mut self, channel: u8) -> Result<Waveform> {
+        check_channel(channel)?;
+        self.set(&format!(":WAVeform:TRACe {channel};FORMat WORD;BYTeorder LSBFirst"))?;
+        let len = self.query_f64(":WAVeform:LENGth?")? as usize;
+        if len == 0 {
+            return Err(Error::Parse { command: ":WAVeform:LENGth?".into(), reply: "0".into() });
+        }
+        self.set(&format!(":WAVeform:STARt 0;END {}", len - 1))?;
+        let range = self.query_f64(":WAVeform:RANGe?")?;
+        let offset = self.query_f64(":WAVeform:OFFSet?")?;
+        let sample_rate = self.query_f64(":WAVeform:SRATe?")?;
+        let trigger = self.query_f64(":WAVeform:TRIGger?")?;
+        let data = self.query_block(":WAVeform:SEND?", len * 2)?;
+        if data.is_empty() {
+            return Err(Error::EmptyRecord);
+        }
+        let raw: Vec<i16> = data.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+        Ok(Waveform::from_raw(channel, &raw, range, offset, sample_rate, trigger))
+    }
+
+    fn drain(&mut self) -> Result<()> {
+        let mut buf = [0u8; 256];
+        let end = Instant::now() + Duration::from_millis(200);
+        while Instant::now() < end {
+            match self.io.read(&mut buf) {
+                Ok(0) => break,
+                Ok(_) => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::TimedOut => break,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        self.pending.clear();
+        Ok(())
+    }
+
+    fn fill(&mut self, deadline: Instant, wait: Duration) -> Result<()> {
+        let mut buf = [0u8; 4096];
+        loop {
+            match self.io.read(&mut buf) {
+                Ok(0) => {}
+                Ok(n) => {
+                    self.pending.extend_from_slice(&buf[..n]);
+                    return Ok(());
+                }
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) => {}
+                Err(e) => return Err(e.into()),
+            }
+            if Instant::now() >= deadline {
+                return Err(Error::Timeout(wait));
+            }
+        }
+    }
+
+    fn read_line(&mut self, wait: Duration) -> Result<Vec<u8>> {
+        let deadline = Instant::now() + wait;
+        loop {
+            if let Some(i) = self.pending.iter().position(|&b| b == b'\n') {
+                let mut line: Vec<u8> = self.pending.drain(..=i).collect();
+                line.pop();
+                if line.last() == Some(&b'\r') {
+                    line.pop();
+                }
+                return Ok(line);
+            }
+            self.fill(deadline, wait)?;
+        }
+    }
+
+    fn read_exact(&mut self, n: usize, deadline: Instant) -> Result<Vec<u8>> {
+        let wait = deadline.saturating_duration_since(Instant::now());
+        while self.pending.len() < n {
+            self.fill(deadline, wait)?;
+        }
+        Ok(self.pending.drain(..n).collect())
+    }
+}
+
+fn check_channel(channel: u8) -> Result<()> {
+    if (1..=4).contains(&channel) {
+        Ok(())
+    } else {
+        Err(Error::Argument(format!("channel {channel} is not 1-4")))
+    }
+}
+
+#[cfg(test)]
+mod tests;
