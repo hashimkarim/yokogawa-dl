@@ -181,6 +181,10 @@ claude mcp add dl -- dl-mcp --device bench              # read-only
 claude mcp add dl-rw -- dl-mcp --device bench --allow-write
 ```
 
+If the MCP client runs servers with its own `XDG_CONFIG_HOME`, pass
+`-e DL_DEVICES=~/.config/yokogawa-dl/devices.toml` so `--device` finds the
+profile.
+
 `skills/yokogawa-dl/SKILL.md` is an agent skill to go with it: which interface
 to use, the save-then-restore workflow, the scope's surprises, and link
 troubleshooting. Copy or link it into the agent's skills directory.
