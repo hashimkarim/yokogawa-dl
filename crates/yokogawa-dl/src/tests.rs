@@ -225,3 +225,23 @@ fn drift_reports_changed_and_unrecorded_fields() {
         }]
     );
 }
+
+/// The scope stays silent on a query it rejects; the queued error explains
+/// the silence better than a timeout does.
+#[test]
+fn a_rejected_query_reports_the_scope_error_not_a_timeout() {
+    let mut s = scope(vec![(
+        ":STATus:ERRor?",
+        b"113,\"Undefined header;:BOGUS?\"\n".to_vec(),
+    )]);
+    match s.query(":BOGUS?") {
+        Err(Error::Scope { code: 113, .. }) => {}
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_silent_link_is_still_a_timeout() {
+    let mut s = scope(vec![]);
+    assert!(matches!(s.query("*IDN?"), Err(Error::Timeout(_))));
+}

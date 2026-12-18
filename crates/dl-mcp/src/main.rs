@@ -185,6 +185,15 @@ struct CaptureArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct SaveArgs {
+    /// Setup name (letters, digits, - and _). Saved under the server's
+    /// output directory.
+    name: String,
+    /// Replace an existing setup of that name (default false).
+    overwrite: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct NameArgs {
     /// Setup name (letters, digits, - and _). Saved under the server's
     /// output directory.
@@ -288,45 +297,7 @@ impl DlServer {
     /// scope is running.
     #[tool(annotations(read_only_hint = true))]
     async fn show(&self) -> Outcome {
-        let result = self
-            .with(|s| {
-                let mut channels = Vec::new();
-                for ch in 1..=4 {
-                    let displayed = s.displayed(ch)?;
-                    if !displayed {
-                        channels.push(json!({"channel": ch, "displayed": false}));
-                        continue;
-                    }
-                    channels.push(json!({
-                        "channel": ch,
-                        "displayed": true,
-                        "vdiv": s.vdiv(ch)?,
-                        "probe": s.probe(ch)?,
-                        "coupling": s.coupling(ch)?.keyword(),
-                        "offset": s.offset(ch)?,
-                        "position_div": s.position(ch)?,
-                        "bandwidth_hz": s.bandwidth(ch)?,
-                    }));
-                }
-                Ok(json!({
-                    "running": s.is_running()?,
-                    "timebase_s_per_div": s.timebase()?,
-                    "sample_rate": s.sample_rate()?,
-                    "record_length": s.record_length()?,
-                    "acquire_mode": s.acquire_mode()?.keyword(),
-                    "high_resolution": s.high_resolution()?,
-                    "trigger": {
-                        "mode": s.trigger_mode()?.keyword(),
-                        "source": s.trigger_source()?.keyword(),
-                        "level": s.trigger_level()?,
-                        "slope": s.trigger_slope()?.keyword(),
-                        "position_percent": s.trigger_position()?,
-                    },
-                    "channels": channels,
-                }))
-            })
-            .await;
-        match result {
+        match self.with(snapshot).await {
             Ok(v) => ok_json(v),
             Err(e) => fail(e),
         }
@@ -463,11 +434,17 @@ impl DlServer {
     /// trigger) under a name, to restore later. Measurements, zoom and math
     /// are not included.
     #[tool(annotations(read_only_hint = true))]
-    async fn save_setup(&self, Parameters(args): Parameters<NameArgs>) -> Outcome {
+    async fn save_setup(&self, Parameters(args): Parameters<SaveArgs>) -> Outcome {
         let path = match self.setup_path(&args.name) {
             Ok(p) => p,
             Err(e) => return fail(e),
         };
+        if path.exists() && !args.overwrite.unwrap_or(false) {
+            return fail(format!(
+                "a setup named {:?} exists; pick another name or pass overwrite",
+                args.name
+            ));
+        }
         let setup = match self.with(|s| s.setup()).await {
             Ok(s) => s,
             Err(e) => return fail(e),
@@ -526,13 +503,20 @@ impl DlServer {
     /// Change settings. Only the fields given are changed; each is checked
     /// against the scope's error queue. Order: channel probe, other channel
     /// settings, timebase, acquisition, trigger, trigger mode (which starts
-    /// acquisition). Any setting change clears the current record.
+    /// acquisition). Any setting change clears the current record. Returns
+    /// the settings as read back ("now"): the scope may clamp a value it
+    /// accepted.
     #[tool(annotations(destructive_hint = false, idempotent_hint = true))]
     async fn configure(&self, Parameters(args): Parameters<ConfigureArgs>) -> Outcome {
-        let result = self.with(move |s| Ok(apply(s, args))).await;
+        let result = self
+            .with(move |s| {
+                let (applied, failed) = apply(s, args);
+                Ok((applied, failed, snapshot(s)?))
+            })
+            .await;
         match result {
-            Ok((applied, failed)) => {
-                let out = json!({"applied": applied, "failed": failed});
+            Ok((applied, failed, now)) => {
+                let out = json!({"applied": applied, "failed": failed, "now": now});
                 if failed.is_empty() {
                     ok_json(out)
                 } else {
@@ -575,8 +559,9 @@ impl DlServer {
         }
     }
 
-    /// Restore a setup saved with save_setup (about 13 s). Returns any
-    /// command group the scope refused; the rest still apply.
+    /// Restore a setup saved with save_setup (about 15 s), then read it back.
+    /// Reports any command group the scope refused or that reads back
+    /// differently; the rest still apply.
     #[tool(annotations(destructive_hint = true, idempotent_hint = true))]
     async fn restore_setup(&self, Parameters(args): Parameters<NameArgs>) -> Outcome {
         let path = match self.setup_path(&args.name) {
@@ -588,9 +573,27 @@ impl DlServer {
             Err(e) => return fail(format!("{}: {e}", path.display())),
         };
         let setup = Setup::parse(&text);
-        match self.with(move |s| s.restore_setup(&setup)).await {
-            Ok(rejected) if rejected.is_empty() => ok_json(json!({"restored": path})),
-            Ok(rejected) => fail(
+        let result = self
+            .with(move |s| {
+                let rejected = s.restore_setup(&setup)?;
+                let now = s.setup()?;
+                let differs: Vec<String> = setup
+                    .groups
+                    .iter()
+                    .filter(|g| !now.groups.contains(g))
+                    .cloned()
+                    .collect();
+                Ok((rejected, differs))
+            })
+            .await;
+        match result {
+            Ok((rejected, differs)) if rejected.is_empty() && differs.is_empty() => {
+                ok_json(json!({"restored": path, "verified": true}))
+            }
+            Ok((rejected, differs)) if rejected.is_empty() => fail(
+                json!({"restored": path, "reads_back_differently": differs}).to_string(),
+            ),
+            Ok((rejected, _)) => fail(
                 json!({
                     "restored_except": rejected
                         .iter()
@@ -612,6 +615,43 @@ impl DlServer {
             Err(e) => fail(e),
         }
     }
+}
+
+/// The settings `show` reports.
+fn snapshot(s: &mut SerialScope) -> yokogawa_dl::Result<Value> {
+    let mut channels = Vec::new();
+    for ch in 1..=4 {
+        if !s.displayed(ch)? {
+            channels.push(json!({"channel": ch, "displayed": false}));
+            continue;
+        }
+        channels.push(json!({
+            "channel": ch,
+            "displayed": true,
+            "vdiv": s.vdiv(ch)?,
+            "probe": s.probe(ch)?,
+            "coupling": s.coupling(ch)?.keyword(),
+            "offset": s.offset(ch)?,
+            "position_div": s.position(ch)?,
+            "bandwidth_hz": s.bandwidth(ch)?,
+        }));
+    }
+    Ok(json!({
+        "running": s.is_running()?,
+        "timebase_s_per_div": s.timebase()?,
+        "sample_rate": s.sample_rate()?,
+        "record_length": s.record_length()?,
+        "acquire_mode": s.acquire_mode()?.keyword(),
+        "high_resolution": s.high_resolution()?,
+        "trigger": {
+            "mode": s.trigger_mode()?.keyword(),
+            "source": s.trigger_source()?.keyword(),
+            "level": s.trigger_level()?,
+            "slope": s.trigger_slope()?.keyword(),
+            "position_percent": s.trigger_position()?,
+        },
+        "channels": channels,
+    }))
 }
 
 /// Applies `args` in a safe order and reports what worked and what did not.

@@ -2,12 +2,16 @@
 
 /// Accepts a program message only if every `;`-separated part is a query
 /// that just reads. A `?` anywhere is not enough: `:TIM:TDIV 1us;:ACQ:COUN?`
-/// would set the timebase.
+/// would set the timebase. Quotes are refused outright rather than parsed,
+/// so a quoting trick cannot hide a `;`.
 pub fn check_read_only(message: &str) -> Result<(), String> {
     if message.contains(['\r', '\n']) {
         return Err("one command, without CR/LF".into());
     }
-    for unit in split_unquoted(message) {
+    if message.contains(['"', '\'']) {
+        return Err("read-only queries cannot contain quotes".into());
+    }
+    for unit in message.split(';') {
         let unit = unit.trim();
         let header = unit.split_whitespace().next().unwrap_or("");
         if !header.ends_with('?') {
@@ -24,7 +28,7 @@ pub fn check_read_only(message: &str) -> Result<(), String> {
         if upper == "*CAL?" || upper == "*TST?" {
             return Err(format!("{header} runs a calibration or self test"));
         }
-        if nodes.iter().any(|n| *n == "SST" || *n == "SSTART") {
+        if nodes.iter().any(|n| n.starts_with("SST")) {
             return Err(format!(
                 "{header} arms a single-shot acquisition; use the single tool (write mode)"
             ));
@@ -36,22 +40,6 @@ pub fn check_read_only(message: &str) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-fn split_unquoted(text: &str) -> Vec<&str> {
-    let mut parts = Vec::new();
-    let mut start = 0;
-    let mut quoted = false;
-    for (i, c) in text.char_indices() {
-        if c == '"' {
-            quoted = !quoted;
-        } else if c == ';' && !quoted {
-            parts.push(&text[start..i]);
-            start = i + 1;
-        }
-    }
-    parts.push(&text[start..]);
-    parts
 }
 
 #[cfg(test)]
@@ -91,6 +79,7 @@ mod tests {
             "*tst?",
             ":SSTart? 10",
             ":sst?",
+            ":SSTA?",
             ":WAVeform:SEND?",
             ":WAV:TRAC 1;SEND?",
             ":IMAG:SEND?",
@@ -100,7 +89,9 @@ mod tests {
     }
 
     #[test]
-    fn a_semicolon_inside_quotes_does_not_split() {
-        assert_eq!(check_read_only(":CHAN1:LAB? \"a;b\""), Ok(()));
+    fn quotes_cannot_hide_a_command() {
+        for q in [":CHAN1:LAB? 'a\"';:STOP", ":CHAN1:LAB? \"a;:STOP\""] {
+            assert!(check_read_only(q).is_err(), "{q}");
+        }
     }
 }

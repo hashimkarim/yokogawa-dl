@@ -207,7 +207,19 @@ impl<T: Read + Write> Scope<T> {
     }
 
     /// Sends a query and returns its reply line without the terminator.
+    /// The scope does not answer a query it rejects, so after a timeout the
+    /// error queue is read once and a queued error replaces the timeout.
     pub fn query(&mut self, command: &str) -> Result<String> {
+        match self.query_line(command) {
+            Err(Error::Timeout(waited)) => match self.next_error() {
+                Ok(Some((code, message))) => Err(Error::Scope { code, message }),
+                _ => Err(Error::Timeout(waited)),
+            },
+            other => other,
+        }
+    }
+
+    fn query_line(&mut self, command: &str) -> Result<String> {
         self.write(command)?;
         let line = self.read_line(self.timeout)?;
         Ok(String::from_utf8_lossy(&line).trim().to_string())
@@ -264,7 +276,7 @@ impl<T: Read + Write> Scope<T> {
     /// Pops the oldest entry from the scope's error queue (`:STATus:ERRor?`).
     /// `None` means the queue is empty.
     pub fn next_error(&mut self) -> Result<Option<(i32, String)>> {
-        let reply = self.query(":STATus:ERRor?")?;
+        let reply = self.query_line(":STATus:ERRor?")?;
         let (code, message) = reply.split_once(',').ok_or_else(|| Error::Parse {
             command: ":STATus:ERRor?".into(),
             reply: reply.clone(),
