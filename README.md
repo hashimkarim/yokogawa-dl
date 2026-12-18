@@ -181,6 +181,10 @@ claude mcp add dl -- dl-mcp --device bench              # read-only
 claude mcp add dl-rw -- dl-mcp --device bench --allow-write
 ```
 
+`skills/yokogawa-dl/SKILL.md` is an agent skill to go with it: which interface
+to use, the save-then-restore workflow, the scope's surprises, and link
+troubleshooting. Copy or link it into the agent's skills directory.
+
 ## Tests
 
 ```sh
