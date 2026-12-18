@@ -6,8 +6,12 @@ use std::time::Duration;
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyTimeoutError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::PyBytes;
 
-use dl::{AcquireMode, Coupling, Error, Measure, Slope, TriggerMode, TriggerSource, Waveform as RsWaveform};
+use dl::{
+    AcquireMode, Coupling, Error, Measure, Slope, TriggerMode, TriggerSource,
+    Waveform as RsWaveform,
+};
 
 type SerialScope = dl::Scope<Box<dyn dl::serialport::SerialPort>>;
 
@@ -155,6 +159,29 @@ impl Scope {
         self.with(py, move |s| s.single(Duration::from_secs_f64(seconds)))
     }
 
+    /// The screen as colour PNG bytes. A running scope is stopped for the
+    /// capture and restarted; the IMAGE SAVE format is put back.
+    fn screenshot<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        let png = self.with(py, |s| s.screenshot())?;
+        Ok(PyBytes::new(py, &png))
+    }
+
+    /// The current setup (*LRN?) as text, one command group per line.
+    fn save_setup(&self, py: Python<'_>) -> PyResult<String> {
+        self.with(py, |s| s.setup().map(|setup| setup.to_text()))
+    }
+
+    /// Replays a setup from save_setup. Returns the groups the scope rejected
+    /// as (code, message, group) tuples; the rest still apply.
+    fn restore_setup(&self, py: Python<'_>, setup: &str) -> PyResult<Vec<(i32, String, String)>> {
+        let setup = dl::Setup::parse(setup);
+        let rejected = self.with(py, move |s| s.restore_setup(&setup))?;
+        Ok(rejected
+            .into_iter()
+            .map(|r| (r.code, r.message, r.group))
+            .collect())
+    }
+
     // ---- global settings, as properties ----
     // Keyword settings read back as the scope's keyword ("AUTO", "RISE", ...)
     // and accept long names too ("normal", "single", "falling").
@@ -178,7 +205,8 @@ impl Scope {
     /// "AUTO", "ALEV", "NORM", "SING" or "NSIN".
     #[getter]
     fn trigger_mode(&self, py: Python<'_>) -> PyResult<String> {
-        self.with(py, |s| s.trigger_mode()).map(|k| k.keyword().into())
+        self.with(py, |s| s.trigger_mode())
+            .map(|k| k.keyword().into())
     }
     #[setter]
     fn set_trigger_mode(&self, py: Python<'_>, value: &str) -> PyResult<()> {
@@ -211,7 +239,8 @@ impl Scope {
     /// "RISE", "FALL" or "BOTH".
     #[getter]
     fn trigger_slope(&self, py: Python<'_>) -> PyResult<String> {
-        self.with(py, |s| s.trigger_slope()).map(|k| k.keyword().into())
+        self.with(py, |s| s.trigger_slope())
+            .map(|k| k.keyword().into())
     }
     #[setter]
     fn set_trigger_slope(&self, py: Python<'_>, value: &str) -> PyResult<()> {
@@ -242,7 +271,8 @@ impl Scope {
     /// "NORM", "AVER" or "ENV".
     #[getter]
     fn acquire_mode(&self, py: Python<'_>) -> PyResult<String> {
-        self.with(py, |s| s.acquire_mode()).map(|k| k.keyword().into())
+        self.with(py, |s| s.acquire_mode())
+            .map(|k| k.keyword().into())
     }
     #[setter]
     fn set_acquire_mode(&self, py: Python<'_>, value: &str) -> PyResult<()> {
@@ -272,7 +302,8 @@ impl Scope {
 
     /// "AC", "DC" or "GND".
     fn coupling(&self, py: Python<'_>, channel: u8) -> PyResult<String> {
-        self.with(py, move |s| s.coupling(channel)).map(|k| k.keyword().into())
+        self.with(py, move |s| s.coupling(channel))
+            .map(|k| k.keyword().into())
     }
     fn set_coupling(&self, py: Python<'_>, channel: u8, coupling: &str) -> PyResult<()> {
         let k = keyword(Coupling::parse, coupling, "coupling")?;
@@ -329,7 +360,8 @@ fn keyword<K>(parse: fn(&str) -> Option<K>, text: &str, what: &str) -> PyResult<
 #[pyfunction]
 fn to_csv_many(waves: Vec<PyRef<'_, Waveform>>) -> PyResult<String> {
     let rs: Vec<RsWaveform> = waves.iter().map(|w| w.0.clone()).collect();
-    dl::to_csv_many(&rs).ok_or_else(|| PyValueError::new_err("waveforms do not share one time axis"))
+    dl::to_csv_many(&rs)
+        .ok_or_else(|| PyValueError::new_err("waveforms do not share one time axis"))
 }
 
 /// One channel's record in volts.

@@ -35,6 +35,15 @@ the same command set should work, but their waveform scaling must be checked
   the scope until a record exists (up to the reply timeout).
 - For a fresh record tied to a trigger, use `single(wait)` (`:SSTart?`) and
   then `capture()`. It leaves the trigger mode at SINGLE; set it back if needed.
+- `screenshot()` returns the screen as a colour PNG (640×480, about 5 s). It
+  stops a running scope for the capture, like waveform reads, and puts the
+  front panel's IMAGE SAVE format and tone back.
+- `setup()` saves the front-panel setup (`*LRN?`, ACQuire, CHANnel, TIMebase
+  and TRIGger groups) and `restore_setup()` replays it group by group (about
+  13 s), returning any group the scope refused. F1.12 writes the simple
+  trigger source as `:TRIG:SOUR`, which it then rejects; the library rewrites
+  it to `:TRIG:SIMP:SOUR`. The acquisition counts only accept writes while
+  stopped, so restore stops a running scope and restarts it.
 - Waveform reads change only the `:WAVeform` transfer settings (trace, WORD
   format, LSB-first, start/end).
 - A rejected command also pops an error box on the scope's screen; ESC clears
@@ -61,6 +70,9 @@ target/release/dl show                        # vertical, timebase, trigger, acq
 target/release/dl wave 1 2 -o ch12.csv       # time_s,ch1_v,ch2_v from one record
 target/release/dl wave 1 --single 5          # wait up to 5 s for a trigger, then read
 target/release/dl single 10                  # exit 2 if no trigger
+target/release/dl screenshot screen.png
+target/release/dl save-setup -o bench.setup   # one command group per line
+target/release/dl restore-setup bench.setup   # exit 2 if a group is rejected
 target/release/dl query ":TIMebase:TDIV?"
 target/release/dl write ":TIMebase:TDIV 2us" # reports the scope's error, if any
 ```
@@ -111,6 +123,8 @@ with dl.Scope("/dev/ttyUSB0") as scope:
     if scope.single(5.0):
         wave = scope.capture(1)      # .volts, .times(), .dt, .t0, .to_csv()
     ch12 = dl.to_csv_many(scope.capture_many([1, 2]))
+    open("screen.png", "wb").write(scope.screenshot())
+    saved = scope.save_setup()       # restore_setup(saved) returns rejected groups
 ```
 
 Errors: `TimeoutError` (no reply), `dl.ScopeError` (scope rejected a command),

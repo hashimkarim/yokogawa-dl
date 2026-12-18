@@ -3,7 +3,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use std::time::Duration;
 
-use yokogawa_dl::{Measure, Scope, to_csv_many};
+use yokogawa_dl::{Measure, Scope, Setup, to_csv_many};
 
 /// Control a Yokogawa DL-series oscilloscope over RS-232.
 #[derive(Parser)]
@@ -56,6 +56,15 @@ enum Command {
         #[arg(default_value_t = 10.0)]
         seconds: f64,
     },
+    /// Save the screen as a colour PNG.
+    Screenshot { out: std::path::PathBuf },
+    /// Print the setup (*LRN?) as one command group per line, or save it.
+    SaveSetup {
+        #[arg(long, short)]
+        out: Option<std::path::PathBuf>,
+    },
+    /// Replay a setup saved with save-setup (exit 2 if any group is rejected).
+    RestoreSetup { file: std::path::PathBuf },
     /// Empty and print the scope's error queue.
     Errors,
     /// Start acquisition.
@@ -164,6 +173,24 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
         Command::Start => scope.start()?,
         Command::Stop => scope.stop()?,
+        Command::Screenshot { out } => std::fs::write(out, scope.screenshot()?)?,
+        Command::SaveSetup { out } => {
+            let text = scope.setup()?.to_text();
+            match out {
+                Some(path) => std::fs::write(path, text)?,
+                None => print!("{text}"),
+            }
+        }
+        Command::RestoreSetup { file } => {
+            let setup = Setup::parse(&std::fs::read_to_string(file)?);
+            let rejected = scope.restore_setup(&setup)?;
+            for r in &rejected {
+                eprintln!("rejected ({} {}): {}", r.code, r.message, r.group);
+            }
+            if !rejected.is_empty() {
+                return Ok(ExitCode::from(2));
+            }
+        }
         Command::Errors => {
             let mut any = false;
             while let Some((code, message)) = scope.next_error()? {

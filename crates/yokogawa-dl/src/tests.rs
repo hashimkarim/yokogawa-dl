@@ -92,7 +92,7 @@ fn nan_measurement_is_nan_not_an_error() {
 fn block_reply_is_unwrapped() {
     let mut s = scope(vec![(":WAVeform:SEND?", b"#14\x01\x00\xff\xff\n".to_vec())]);
     assert_eq!(
-        s.query_block(":WAVeform:SEND?", 4).unwrap(),
+        s.query_block(":WAVeform:SEND?").unwrap(),
         vec![1, 0, 0xff, 0xff]
     );
 }
@@ -152,4 +152,21 @@ fn multi_channel_csv_needs_one_shared_time_axis() {
     assert_eq!(csv.lines().count(), 3);
     let c = Waveform::from_raw(3, &[0], 1.0, 0.0, 1e6, 0.0);
     assert!(to_csv_many(&[a, c]).is_none());
+}
+
+#[test]
+fn setup_splits_into_absolute_groups_and_fixes_the_trigger_source() {
+    let s = Setup::parse(
+        ":ACQ:RLEN 10000;MODE NORM;:CHAN:LAB \"a;:b\";:TRIG:SOUR 1;LEV 2.0E+00;:TRIG:SOUR:CHAN2:LEV 0.0E+00\n",
+    );
+    assert_eq!(
+        s.groups,
+        vec![
+            ":ACQ:RLEN 10000;MODE NORM",
+            ":CHAN:LAB \"a;:b\"",
+            ":TRIG:SIMP:SOUR 1;LEV 2.0E+00",
+            ":TRIG:SOUR:CHAN2:LEV 0.0E+00",
+        ]
+    );
+    assert_eq!(Setup::parse(&s.to_text()), s);
 }

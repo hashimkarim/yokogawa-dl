@@ -143,3 +143,29 @@ fn capture_right_after_a_settings_write_returns_data() {
     assert!(waves.iter().all(|w| !w.volts.is_empty()));
     assert_eq!(waves[0].volts.len(), waves[1].volts.len());
 }
+
+/// Replaying the current setup unchanged applies every group and leaves the
+/// setup and run state as they were.
+#[test]
+#[ignore = "needs a scope on DL_PORT"]
+fn setup_restore_replays_every_group() {
+    let mut s = open();
+    let was_running = s.is_running().unwrap();
+    let before = s.setup().unwrap();
+    assert!(before.groups.len() > 10, "{before:?}");
+    assert_eq!(s.restore_setup(&before).unwrap(), vec![]);
+    assert_eq!(s.setup().unwrap(), before);
+    assert_eq!(s.is_running().unwrap(), was_running);
+}
+
+#[test]
+#[ignore = "needs a scope on DL_PORT"]
+fn screenshot_is_a_png_and_keeps_the_image_settings() {
+    let mut s = open();
+    let was_running = s.is_running().unwrap();
+    let settings = s.query(":IMAGe?").unwrap();
+    let png = s.screenshot().unwrap();
+    assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"), "{} bytes", png.len());
+    assert_eq!(s.query(":IMAGe?").unwrap(), settings);
+    assert_eq!(s.is_running().unwrap(), was_running);
+}

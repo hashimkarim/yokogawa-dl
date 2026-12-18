@@ -75,6 +75,17 @@ int dl_capture_many(dl_scope *scope, const uint8_t *channels, size_t count, dl_w
  * SINGLE and the scope stopped, ready for dl_capture(). */
 int dl_single(dl_scope *scope, double seconds, int *triggered);
 
+/* Writes the screen to `path` as a colour PNG. A running scope is stopped for
+ * the capture and restarted; the IMAGE SAVE format is put back. */
+int dl_screenshot(dl_scope *scope, const char *path);
+
+/* The current setup (*LRN?) as one command group per line, about 2 KB. */
+int dl_save_setup(dl_scope *scope, char *out, size_t out_len);
+
+/* Replays a setup from dl_save_setup. Returns DL_ERR_SCOPE if the scope
+ * rejected any group (the rest still apply); dl_last_error() lists them. */
+int dl_restore_setup(dl_scope *scope, const char *setup);
+
 /* ---- settings ----
  * Numbers: dl_<name> reads, dl_set_<name> writes. Keywords are the scope's
  * text: coupling "AC"/"DC"/"GND"; trigger mode "AUTO"/"ALEV"/"NORM"/"SING"/

@@ -17,7 +17,10 @@ use std::fmt;
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
+mod screen;
 mod settings;
+mod setup;
+pub use setup::{RejectedGroup, Setup};
 mod waveform;
 pub use serialport;
 pub use settings::{AcquireMode, Coupling, Slope, TriggerMode, TriggerSource};
@@ -209,12 +212,11 @@ impl<T: Read + Write> Scope<T> {
     }
 
     /// Sends a query whose reply is an IEEE 488.2 definite-length block
-    /// (`#<n><length><data>`) and returns the data bytes.
-    pub fn query_block(&mut self, command: &str, expected_len: usize) -> Result<Vec<u8>> {
+    /// (`#<n><length><data>`) and returns the data bytes. The scope has the
+    /// timeout to start replying; the data then gets twice its wire time.
+    pub fn query_block(&mut self, command: &str) -> Result<Vec<u8>> {
         self.write(command)?;
-        // 10 bits per byte on the wire, plus slack for the scope to start sending.
-        let wire = Duration::from_secs_f64(expected_len as f64 * 10.0 / self.baud as f64);
-        let deadline = Instant::now() + self.timeout + wire * 2;
+        let deadline = Instant::now() + self.timeout;
         let head = self.read_exact(2, deadline)?;
         if head[0] != b'#' || !head[1].is_ascii_digit() || head[1] == b'0' {
             return Err(Error::Parse {
@@ -231,7 +233,9 @@ impl<T: Read + Write> Scope<T> {
                 command: command.into(),
                 reply: String::from_utf8_lossy(&len_text).into(),
             })?;
-        let data = self.read_exact(len, deadline)?;
+        // 10 bits per byte on the wire.
+        let wire = Duration::from_secs_f64(len as f64 * 10.0 / self.baud as f64);
+        let data = self.read_exact(len, Instant::now() + self.timeout + wire * 2)?;
         // The block is followed by the terminator.
         self.read_line(Duration::from_millis(500))?;
         Ok(data)
@@ -396,7 +400,7 @@ impl<T: Read + Write> Scope<T> {
         let offset = self.query_f64(":WAVeform:OFFSet?")?;
         let sample_rate = self.query_f64(":WAVeform:SRATe?")?;
         let trigger = self.query_f64(":WAVeform:TRIGger?")?;
-        let data = self.query_block(":WAVeform:SEND?", len * 2)?;
+        let data = self.query_block(":WAVeform:SEND?")?;
         if data.is_empty() {
             return Err(Error::EmptyRecord);
         }

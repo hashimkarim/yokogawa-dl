@@ -66,3 +66,15 @@ def test_capture_many_shares_one_time_axis(scope):
     csv = dl.to_csv_many(waves)
     assert csv.splitlines()[0] == "time_s,ch1_v,ch2_v"
     assert len(csv.splitlines()) == len(waves[0]) + 1
+
+
+def test_screenshot_is_png(scope):
+    png = scope.screenshot()
+    assert isinstance(png, bytes)
+    assert png.startswith(b"\x89PNG\r\n\x1a\n")
+
+
+def test_setup_round_trips(scope):
+    before = scope.save_setup()
+    assert scope.restore_setup(before) == []
+    assert scope.save_setup() == before
