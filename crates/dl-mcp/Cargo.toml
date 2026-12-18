@@ -1,0 +1,19 @@
+[package]
+name = "dl-mcp"
+description = "MCP server exposing a Yokogawa DL-series scope to AI agents"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "dl-mcp"
+path = "src/main.rs"
+
+[dependencies]
+yokogawa-dl = { path = "../yokogawa-dl" }
+rmcp = { version = "3.16", features = ["server", "transport-io", "macros"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-std", "sync"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+clap = { version = "4", features = ["derive", "env"] }

@@ -14,6 +14,7 @@ the same command set should work, but their waveform scaling must be checked
 | CLI | `crates/dl-cli` | binary `dl` |
 | C API | `crates/yokogawa-dl-c` | `libyokogawa_dl.so` / `.a`, header in `include/` |
 | Python | `python` | wheel `yokogawa_dl` (PyO3, abi3, Python ≥ 3.9) |
+| MCP server | `crates/dl-mcp` | binary `dl-mcp` (stdio) |
 
 ## Hookup
 
@@ -152,6 +153,33 @@ with dl.Scope("/dev/ttyUSB0") as scope:
 
 Errors: `TimeoutError` (no reply), `dl.ScopeError` (scope rejected a command),
 `dl.DlError` (everything else).
+
+## MCP server
+
+`dl-mcp` lets an AI agent use the scope over the Model Context Protocol
+(stdio). It is read-only unless started with `--allow-write`:
+
+- read-only: `identify` (with the device profile and any firmware change),
+  `show`, `measure`, `capture` (statistics plus a CSV path), `screenshot` (PNG
+  image), `errors`, `save_setup`, `query`, `devices`, `disconnect`
+- `--allow-write` adds: `configure`, `start`, `stop`, `single`,
+  `restore_setup`, `write`
+
+Read-only means no setting changes. `capture` and `screenshot` still pause a
+running scope for the transfer, then restart it.
+
+`query` only passes messages whose every `;` part is a query, and refuses
+queries that act (`*CAL?`, `*TST?`, `:SSTart?`) or send binary data.
+`capture` refuses transfers estimated over 60 s (`max_seconds`). The port is
+opened on first use and held; `disconnect` frees it for the CLI, and a second
+program on the port gets a "port busy" error. Captures, screenshots and
+setups go to `$XDG_DATA_HOME/yokogawa-dl` (`--out-dir` / `DL_OUT_DIR`).
+
+```sh
+cargo install --path crates/dl-mcp
+claude mcp add dl -- dl-mcp --device bench              # read-only
+claude mcp add dl-rw -- dl-mcp --device bench --allow-write
+```
 
 ## Tests
 
