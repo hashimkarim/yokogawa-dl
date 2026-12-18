@@ -54,3 +54,79 @@ fn capture_restores_the_run_state() {
     s.capture(1).unwrap();
     assert_eq!(s.is_running().unwrap(), before);
 }
+
+/// Every typed setter accepts the value its getter reports, and the value
+/// reads back unchanged. Writing back what is there leaves the setup as found.
+#[test]
+#[ignore = "needs a scope on DL_PORT"]
+fn setters_round_trip_the_current_setup() {
+    let mut s = open();
+    let tdiv = s.timebase().unwrap();
+    s.set_timebase(tdiv).unwrap();
+    assert_eq!(s.timebase().unwrap(), tdiv);
+
+    let vdiv = s.vdiv(1).unwrap();
+    s.set_vdiv(1, vdiv).unwrap();
+    assert_eq!(s.vdiv(1).unwrap(), vdiv);
+
+    let coupling = s.coupling(1).unwrap();
+    s.set_coupling(1, coupling).unwrap();
+    let probe = s.probe(1).unwrap();
+    s.set_probe(1, probe).unwrap();
+    let offset = s.offset(1).unwrap();
+    s.set_offset(1, offset).unwrap();
+    let position = s.position(1).unwrap();
+    s.set_position(1, position).unwrap();
+    let bw = s.bandwidth(1).unwrap();
+    s.set_bandwidth(1, bw).unwrap();
+    assert_eq!(s.bandwidth(1).unwrap(), bw);
+
+    let mode = s.trigger_mode().unwrap();
+    s.set_trigger_mode(mode).unwrap();
+    let source = s.trigger_source().unwrap();
+    s.set_trigger_source(source).unwrap();
+    let level = s.trigger_level().unwrap();
+    s.set_trigger_level(level).unwrap();
+    assert_eq!(s.trigger_level().unwrap(), level);
+    let slope = s.trigger_slope().unwrap();
+    s.set_trigger_slope(slope).unwrap();
+    let pos = s.trigger_position().unwrap();
+    s.set_trigger_position(pos).unwrap();
+
+    let rlen = s.record_length().unwrap();
+    s.set_record_length(rlen).unwrap();
+    assert_eq!(s.record_length().unwrap(), rlen);
+    let acq = s.acquire_mode().unwrap();
+    s.set_acquire_mode(acq).unwrap();
+    let hires = s.high_resolution().unwrap();
+    s.set_high_resolution(hires).unwrap();
+    s.check().unwrap();
+    eprintln!(
+        "tdiv {tdiv} vdiv {vdiv} {coupling:?} probe {probe} offset {offset} pos {position} bw {bw:?} \
+               trig {mode:?} {source:?} {level} V {slope:?} at {pos}% rlen {rlen} {acq:?} hires {hires}"
+    );
+}
+
+/// With the trigger level far above the signal, a single shot waits out its
+/// timeout and reports no trigger. Restores trigger mode and run state.
+#[test]
+#[ignore = "needs a scope on DL_PORT whose trigger level is above the CH1 signal"]
+fn single_without_a_trigger_reports_false() {
+    let mut s = open();
+    let mode = s.trigger_mode().unwrap();
+    let was_running = s.is_running().unwrap();
+    let started = std::time::Instant::now();
+    let triggered = s.single(std::time::Duration::from_millis(1000));
+    let waited = started.elapsed();
+    s.stop().unwrap();
+    s.set_trigger_mode(mode).unwrap();
+    if was_running {
+        s.start().unwrap();
+    }
+    assert!(!triggered.unwrap());
+    assert!(
+        waited >= std::time::Duration::from_millis(900),
+        "returned after {waited:?}"
+    );
+    assert_eq!(s.trigger_mode().unwrap(), mode);
+}

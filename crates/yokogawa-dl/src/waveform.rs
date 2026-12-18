@@ -78,3 +78,28 @@ impl Waveform {
         out
     }
 }
+
+/// `time_s,ch1_v,ch2_v,...` for waveforms from one record (see
+/// `Scope::capture_many`). Fails unless all share length, dt and t0.
+pub fn to_csv_many(waves: &[Waveform]) -> Option<String> {
+    let first = waves.first()?;
+    if waves
+        .iter()
+        .any(|w| w.volts.len() != first.volts.len() || w.dt != first.dt || w.t0 != first.t0)
+    {
+        return None;
+    }
+    let mut out = String::from("time_s");
+    for w in waves {
+        out.push_str(&format!(",ch{}_v", w.channel));
+    }
+    out.push('\n');
+    for i in 0..first.volts.len() {
+        out.push_str(&format!("{:.6e}", first.time(i)));
+        for w in waves {
+            out.push_str(&format!(",{:.6e}", w.volts[i]));
+        }
+        out.push('\n');
+    }
+    Some(out)
+}

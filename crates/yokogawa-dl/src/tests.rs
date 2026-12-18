@@ -124,3 +124,32 @@ fn waveform_scaling_and_time_axis() {
     assert_eq!(w.time(1), 0.0);
     assert_eq!(w.peak_to_peak(), 4.0);
 }
+
+#[test]
+fn keyword_replies_parse_in_short_and_long_form() {
+    assert_eq!(TriggerMode::parse("AUTO"), Some(TriggerMode::Auto));
+    assert_eq!(TriggerMode::parse("single"), Some(TriggerMode::Single));
+    assert_eq!(Coupling::parse("DC"), Some(Coupling::Dc));
+    assert_eq!(AcquireMode::parse("NORM"), Some(AcquireMode::Normal));
+    assert_eq!(TriggerSource::parse("1"), Some(TriggerSource::Channel(1)));
+    assert_eq!(TriggerSource::parse("5"), None);
+    assert_eq!(TriggerSource::parse("ext"), Some(TriggerSource::External));
+}
+
+#[test]
+fn single_reports_triggered_and_restores_the_timeout() {
+    let mut s = scope(vec![(":SSTart? 20", b"0\n".to_vec())]);
+    assert!(s.single(Duration::from_secs(2)).unwrap());
+    assert_eq!(s.timeout, Duration::from_millis(100));
+}
+
+#[test]
+fn multi_channel_csv_needs_one_shared_time_axis() {
+    let a = Waveform::from_raw(1, &[0, 3072], 1.0, 0.0, 1e6, 0.0);
+    let b = Waveform::from_raw(2, &[3072, 0], 1.0, 0.0, 1e6, 0.0);
+    let csv = to_csv_many(&[a.clone(), b]).unwrap();
+    assert_eq!(csv.lines().next(), Some("time_s,ch1_v,ch2_v"));
+    assert_eq!(csv.lines().count(), 3);
+    let c = Waveform::from_raw(3, &[0], 1.0, 0.0, 1e6, 0.0);
+    assert!(to_csv_many(&[a, c]).is_none());
+}

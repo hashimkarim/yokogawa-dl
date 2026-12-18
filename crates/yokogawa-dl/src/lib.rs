@@ -17,9 +17,11 @@ use std::fmt;
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
+mod settings;
 mod waveform;
 pub use serialport;
-pub use waveform::{DIVISOR, Waveform};
+pub use settings::{AcquireMode, Coupling, Slope, TriggerMode, TriggerSource};
+pub use waveform::{DIVISOR, Waveform, to_csv_many};
 
 /// Everything that can go wrong talking to the scope.
 #[derive(Debug, thiserror::Error)]
@@ -333,15 +335,24 @@ impl<T: Read + Write> Scope<T> {
     /// Stops the scope if it is running, reads one channel's record, and
     /// restores the run state, even when the read fails.
     pub fn capture(&mut self, channel: u8) -> Result<Waveform> {
+        Ok(self.capture_many(&[channel])?.remove(0))
+    }
+
+    /// Like [`Scope::capture`] for several channels, all from the same frozen
+    /// record so their samples line up in time.
+    pub fn capture_many(&mut self, channels: &[u8]) -> Result<Vec<Waveform>> {
+        if channels.is_empty() {
+            return Err(Error::Argument("no channels given".into()));
+        }
         let was_running = self.is_running()?;
         if was_running {
             self.stop()?;
         }
-        let wave = self.waveform(channel);
+        let waves = channels.iter().map(|&c| self.waveform(c)).collect();
         if was_running {
             self.start()?;
         }
-        wave
+        waves
     }
 
     /// Reads the record of one channel (1-4) as volts. The scope must be

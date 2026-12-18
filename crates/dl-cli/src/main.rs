@@ -1,7 +1,9 @@
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use yokogawa_dl::{Measure, Scope};
+use std::time::Duration;
+
+use yokogawa_dl::{Measure, Scope, to_csv_many};
 
 /// Control a Yokogawa DL-series oscilloscope over RS-232.
 #[derive(Parser)]
@@ -31,13 +33,28 @@ enum Command {
         #[arg(required = true)]
         what: Vec<String>,
     },
-    /// Download a channel's record as CSV (time_s,volts). Stops the scope for
-    /// the transfer if it is running, then restarts it.
+    /// Download channel records as CSV (time_s,ch1_v,...), all from one frozen
+    /// record. Stops the scope for the transfer if it is running, then
+    /// restarts it. With --single, arms one single-shot acquisition first.
     Wave {
-        channel: u8,
+        #[arg(required = true)]
+        channels: Vec<u8>,
         /// Write to this file instead of stdout.
         #[arg(long, short)]
         out: Option<std::path::PathBuf>,
+        /// Arm a single-shot acquisition and wait this many seconds for the
+        /// trigger before reading. Leaves the trigger mode at SINGLE.
+        #[arg(long, value_name = "SECONDS")]
+        single: Option<f64>,
+    },
+    /// Print the vertical, timebase, trigger and acquisition setup.
+    Show,
+    /// Arm one single-shot acquisition and wait for the trigger (exit 2 if
+    /// it did not trigger). Leaves the trigger mode at SINGLE.
+    Single {
+        /// Seconds to wait for the trigger.
+        #[arg(default_value_t = 10.0)]
+        seconds: f64,
     },
     /// Empty and print the scope's error queue.
     Errors,
@@ -50,7 +67,7 @@ enum Command {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match run(cli) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(e) => {
             eprintln!("dl: {e}");
             ExitCode::FAILURE
@@ -58,7 +75,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
+fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let mut scope = Scope::open_serial(&cli.port, cli.baud)?;
     match cli.command {
         Command::Idn => println!("{}", scope.identify()?),
@@ -71,19 +88,79 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 println!("{}\t{}", m.mnemonic(), scope.measure(channel, m)?);
             }
         }
-        Command::Wave { channel, out } => {
-            let wave = scope.capture(channel)?;
-            eprintln!(
-                "CH{channel}: {} points, dt {:.3e} s, {:.4} V p-p, {:.4} V rms",
-                wave.volts.len(),
-                wave.dt,
-                wave.peak_to_peak(),
-                wave.rms()
-            );
-            match out {
-                Some(path) => std::fs::write(path, wave.to_csv())?,
-                None => print!("{}", wave.to_csv()),
+        Command::Wave {
+            channels,
+            out,
+            single,
+        } => {
+            if let Some(seconds) = single {
+                if !scope.single(Duration::from_secs_f64(seconds))? {
+                    return Err(format!("no trigger within {seconds} s").into());
+                }
             }
+            let waves = scope.capture_many(&channels)?;
+            for w in &waves {
+                eprintln!(
+                    "CH{}: {} points, dt {:.3e} s, {:.4} V p-p, {:.4} V rms",
+                    w.channel,
+                    w.volts.len(),
+                    w.dt,
+                    w.peak_to_peak(),
+                    w.rms()
+                );
+            }
+            let csv =
+                to_csv_many(&waves).ok_or("channels returned records of different lengths")?;
+            match out {
+                Some(path) => std::fs::write(path, csv)?,
+                None => print!("{csv}"),
+            }
+        }
+        Command::Show => {
+            println!(
+                "timebase      {:e} s/div ({:e} S/s)",
+                scope.timebase()?,
+                scope.sample_rate()?
+            );
+            println!(
+                "acquisition   {:?}, {} points, high resolution {}",
+                scope.acquire_mode()?,
+                scope.record_length()?,
+                scope.high_resolution()?
+            );
+            println!(
+                "trigger       {:?}, source {:?}, {:e} V, {:?}, at {}%",
+                scope.trigger_mode()?,
+                scope.trigger_source()?,
+                scope.trigger_level()?,
+                scope.trigger_slope()?,
+                scope.trigger_position()?
+            );
+            for ch in 1..=4 {
+                if !scope.displayed(ch)? {
+                    println!("CH{ch}           off");
+                    continue;
+                }
+                let bw = scope
+                    .bandwidth(ch)?
+                    .map_or("full".to_string(), |hz| format!("{hz:e} Hz"));
+                println!(
+                    "CH{ch}           {:e} V/div, {:?}, probe {}:1, offset {:e} V, position {} div, bandwidth {bw}",
+                    scope.vdiv(ch)?,
+                    scope.coupling(ch)?,
+                    scope.probe(ch)?,
+                    scope.offset(ch)?,
+                    scope.position(ch)?
+                );
+            }
+            println!("running       {}", scope.is_running()?);
+        }
+        Command::Single { seconds } => {
+            if !scope.single(Duration::from_secs_f64(seconds))? {
+                eprintln!("no trigger within {seconds} s");
+                return Ok(ExitCode::from(2));
+            }
+            println!("triggered");
         }
         Command::Start => scope.start()?,
         Command::Stop => scope.stop()?,
@@ -98,5 +175,5 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
