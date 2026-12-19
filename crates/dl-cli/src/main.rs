@@ -3,7 +3,10 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use std::time::Duration;
 
-use yokogawa_dl::{Device, Devices, Measure, Scope, Setup, Span, Transfer, to_csv_many};
+use yokogawa_dl::{
+    Device, Devices, MathOp, Measure, Scope, Setup, Span, Transfer, parse_trace, to_csv_many,
+    trace_name,
+};
 
 /// Control a Yokogawa DL-series oscilloscope over RS-232.
 #[derive(Parser)]
@@ -43,7 +46,8 @@ enum Command {
     /// record. Stops the scope for the transfer if it is running, then
     /// restarts it. With --single, arms one single-shot acquisition first.
     Wave {
-        #[arg(required = true)]
+        /// 1 to 4, math1 or math2.
+        #[arg(required = true, value_parser = trace_arg)]
         channels: Vec<u8>,
         /// Write to this file instead of stdout.
         #[arg(long, short)]
@@ -54,6 +58,27 @@ enum Command {
         single: Option<f64>,
         #[command(flatten)]
         transfer: TransferArgs,
+    },
+    /// Print how many older records the scope holds, for `wave --back`. Stop
+    /// the scope first (`dl stop`): a running one holds none.
+    History,
+    /// Print or set what MATH1 or MATH2 computes, e.g. `dl math 1 1-2`.
+    /// Read the result with `dl wave math1`. save-setup does not include it.
+    Math {
+        /// 1 or 2.
+        math: u8,
+        /// 1+2, 1-2, 1*2, 1 (the channel itself), fft1 or off. MATH1 takes
+        /// channels 1 and 2, MATH2 takes 3 and 4.
+        op: Option<String>,
+    },
+    /// Download the spectrum from MATH1 or MATH2 as CSV (freq_hz,db), after
+    /// e.g. `dl math 1 fft1`.
+    Spectrum {
+        /// 1 or 2.
+        math: u8,
+        /// Write to this file instead of stdout.
+        #[arg(long, short)]
+        out: Option<std::path::PathBuf>,
     },
     /// Print the vertical, timebase, trigger and acquisition setup.
     Show,
@@ -107,6 +132,23 @@ struct TransferArgs {
     /// One byte per sample: twice the speed, half the voltage steps.
     #[arg(long)]
     fast: bool,
+    /// An older record: 1 is the one before the newest, up to `dl history`.
+    #[arg(long, value_name = "N", default_value_t = 0, conflicts_with = "single")]
+    back: u32,
+}
+
+fn trace_arg(text: &str) -> Result<u8, String> {
+    parse_trace(text).ok_or_else(|| "expected 1 to 4, math1 or math2".into())
+}
+
+/// `None` for "off".
+fn math_arg(text: &str) -> Result<Option<MathOp>, String> {
+    if text.eq_ignore_ascii_case("off") {
+        return Ok(None);
+    }
+    let op = MathOp::parse(text);
+    op.map(Some)
+        .ok_or_else(|| format!("unknown math {text:?}: use 1+2, 1-2, 1*2, 1, fft1 or off"))
 }
 
 impl TransferArgs {
@@ -114,6 +156,7 @@ impl TransferArgs {
         Transfer {
             span: Span::pick(self.from, self.to, self.overview, !self.decimate),
             fast: self.fast,
+            back: self.back,
         }
     }
 }
@@ -236,8 +279,8 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             let waves = scope.capture_many_with(&channels, &transfer.transfer())?;
             for w in &waves {
                 eprintln!(
-                    "CH{}: {} points, dt {:.3e} s, {:.4} V p-p, {:.4} V rms",
-                    w.channel,
+                    "{}: {} points, dt {:.3e} s, {:.4} V p-p, {:.4} V rms",
+                    trace_name(w.channel).to_uppercase(),
                     w.volts.len(),
                     w.dt,
                     w.peak_to_peak(),
@@ -246,6 +289,20 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             }
             let csv =
                 to_csv_many(&waves).ok_or("channels returned records of different lengths")?;
+            match out {
+                Some(path) => std::fs::write(path, csv)?,
+                None => print!("{csv}"),
+            }
+        }
+        Command::History => println!("{}", scope.history()?),
+        Command::Math { math, op } => {
+            if let Some(text) = op {
+                scope.set_math(math, math_arg(&text)?)?;
+            }
+            println!("{}", math_text(scope.math(math)?));
+        }
+        Command::Spectrum { math, out } => {
+            let csv = scope.spectrum(math)?.to_csv();
             match out {
                 Some(path) => std::fs::write(path, csv)?,
                 None => print!("{csv}"),
@@ -288,6 +345,9 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     scope.position(ch)?
                 );
             }
+            for math in 1..=2 {
+                println!("MATH{math}         {}", math_text(scope.math(math)?));
+            }
             println!("running       {}", scope.is_running()?);
         }
         Command::Single { seconds } => {
@@ -329,6 +389,10 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn math_text(op: Option<MathOp>) -> String {
+    op.map_or("off".into(), |op| op.to_string())
 }
 
 fn device(

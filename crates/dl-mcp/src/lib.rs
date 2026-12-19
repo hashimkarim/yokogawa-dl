@@ -19,8 +19,8 @@ use rmcp::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use yokogawa_dl::{
-    AcquireMode, Capture, Coupling, Device, Devices, Error, Measure, Reported, Scope, Setup, Slope,
-    Span, Transfer, TriggerMode, TriggerSource, Waveform,
+    AcquireMode, Capture, Coupling, Device, Devices, Error, MATH1, MathOp, Measure, Reported,
+    Scope, Setup, Slope, Span, Transfer, TriggerMode, TriggerSource, Waveform, trace_name,
 };
 
 pub type SerialScope = Scope<Box<dyn yokogawa_dl::serialport::SerialPort>>;
@@ -283,7 +283,7 @@ pub fn stats(waves: &[Waveform]) -> Vec<Value> {
         .map(|w| {
             let mean = w.volts.iter().sum::<f64>() / w.volts.len().max(1) as f64;
             json!({
-                "channel": w.channel,
+                "channel": if w.channel < MATH1 { json!(w.channel) } else { json!(trace_name(w.channel)) },
                 "points": w.volts.len(),
                 "dt_s": w.dt,
                 "t0_s": w.t0,
@@ -316,8 +316,17 @@ struct MeasureArgs {
 
 #[derive(Deserialize, JsonSchema)]
 struct CaptureArgs {
-    /// Channels 1-4 to read from one frozen record.
+    /// Channels 1-4 to read from one frozen record. May be empty if math is
+    /// given.
     channels: Vec<u8>,
+    /// Also read these computed traces: 1 for MATH1, 2 for MATH2. They must be
+    /// on and not a spectrum (see show). In the result they are "math1" and
+    /// "math2", and their unit follows from what they compute (V*V for a
+    /// product), whatever the key names say.
+    math: Option<Vec<u8>>,
+    /// An older record: 1 is the one before the newest, up to the number
+    /// history gives (default 0, the newest).
+    back: Option<u32>,
     /// Only samples from this time on, in seconds from the trigger (negative:
     /// before it).
     from_s: Option<f64>,
@@ -336,6 +345,12 @@ struct CaptureArgs {
     /// Refuse if the estimated transfer takes longer than this
     /// (default 60 s; RS-232 moves about 2900 points/s).
     max_seconds: Option<f64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct SpectrumArgs {
+    /// 1 for MATH1, 2 for MATH2.
+    math: u8,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -407,6 +422,13 @@ struct ConfigureArgs {
     /// trigger mode starts acquisition.
     trigger_mode: Option<String>,
     channels: Option<Vec<ChannelSettings>>,
+    /// What MATH1 computes from channels 1 and 2: "1+2", "1-2", "1*2", "1"
+    /// (the channel itself), "fft1" or "off". Keep channel offsets at 0 for a
+    /// product: the scope counts them twice. save_setup does not include math,
+    /// so note the old value from show and put it back.
+    math1: Option<String>,
+    /// What MATH2 computes from channels 3 and 4, such as "3-4".
+    math2: Option<String>,
 }
 
 #[tool_router(router = read_tools)]
@@ -472,11 +494,23 @@ impl DlServer {
         let transfer = Transfer {
             span: Span::pick(args.from_s, args.to_s, args.overview, peaks),
             fast: args.fast.unwrap_or(false),
+            back: args.back.unwrap_or(0),
         };
+        let mut traces = args.channels;
+        for math in args.math.unwrap_or_default() {
+            if !(1..=2).contains(&math) {
+                return fail("math is 1 or 2");
+            }
+            traces.push(MATH1 + math - 1);
+        }
+        if traces.is_empty() {
+            return fail("give at least one channel or math trace");
+        }
+        let names: Vec<String> = traces.iter().map(|&t| trace_name(t)).collect();
         let result = self
             .with(move |s| {
-                check_duration(s, args.channels.len(), &transfer, args.max_seconds)?;
-                s.capture_many_with(&args.channels, &transfer)
+                check_duration(s, traces.len(), &transfer, args.max_seconds)?;
+                s.capture_many_with(&traces, &transfer)
             })
             .await;
         let waves = match result {
@@ -486,13 +520,54 @@ impl DlServer {
         let Some(csv) = yokogawa_dl::to_csv_many(&waves) else {
             return fail("channels returned records of different lengths");
         };
-        let names: Vec<String> = waves.iter().map(|w| w.channel.to_string()).collect();
-        let file = format!("capture-{}-ch{}.csv", stamp(), names.join("-"));
+        let file = format!("capture-{}-{}.csv", stamp(), names.join("-"));
         let path = match self.save("captures", &file, csv.as_bytes()) {
             Ok(p) => p,
             Err(e) => return fail(e),
         };
         ok_json(json!({"csv": path, "channels": stats(&waves)}))
+    }
+
+    /// How many older records the scope holds, to read with capture's back.
+    /// Only a stopped scope has any: stop it first (write mode), and start it
+    /// again when done. Useful when the event you want was a few triggers ago.
+    #[tool(annotations(read_only_hint = true))]
+    async fn history(&self) -> Outcome {
+        match self.with(|s| Ok((s.is_running()?, s.history()?))).await {
+            Ok((running, older)) => ok_json(json!({"running": running, "older_records": older})),
+            Err(e) => fail(e),
+        }
+    }
+
+    /// Download the spectrum from MATH1 or MATH2 into a CSV file (freq_hz,db)
+    /// and return its strongest points. The math trace must be set to a
+    /// spectrum (configure math1: "fft1"). Pauses a running scope. Signals
+    /// above the last frequency appear folded to a wrong, lower one: repeat
+    /// with a faster timebase to check a peak.
+    #[tool(annotations(read_only_hint = true))]
+    async fn spectrum(&self, Parameters(args): Parameters<SpectrumArgs>) -> Outcome {
+        let spectrum = match self.with(move |s| s.spectrum(args.math)).await {
+            Ok(s) => s,
+            Err(e) => return fail(e),
+        };
+        let file = format!("spectrum-{}-math{}.csv", stamp(), args.math);
+        let path = match self.save("captures", &file, spectrum.to_csv().as_bytes()) {
+            Ok(p) => p,
+            Err(e) => return fail(e),
+        };
+        let mut order: Vec<usize> = (0..spectrum.db.len()).collect();
+        order.sort_by(|&a, &b| spectrum.db[b].total_cmp(&spectrum.db[a]));
+        let strongest: Vec<Value> = order
+            .iter()
+            .take(10)
+            .map(|&i| json!({"freq_hz": i as f64 * spectrum.df, "db": spectrum.db[i]}))
+            .collect();
+        ok_json(json!({
+            "csv": path,
+            "points": spectrum.db.len(),
+            "hz_per_point": spectrum.df,
+            "strongest": strongest,
+        }))
     }
 
     /// The scope's screen as a PNG image (also saved to a file). Pauses a
@@ -738,7 +813,14 @@ fn snapshot(s: &mut SerialScope) -> yokogawa_dl::Result<Value> {
             "bandwidth_hz": s.bandwidth(ch)?,
         }));
     }
+    let mut math = |n| {
+        let op = s.math(n)?;
+        Ok::<_, Error>(op.map_or("off".into(), |op| op.to_string()))
+    };
+    let (math1, math2) = (math(1)?, math(2)?);
     Ok(json!({
+        "math1": math1,
+        "math2": math2,
         "running": s.is_running()?,
         "timebase_s_per_div": s.timebase()?,
         "sample_rate": s.sample_rate()?,
@@ -830,6 +912,15 @@ fn apply(s: &mut SerialScope, args: ConfigureArgs) -> (Vec<String>, Vec<String>)
     }
     if let Some(v) = args.trigger_position {
         step("trigger_position".into(), s.set_trigger_position(v));
+    }
+    for (n, text) in [(1, &args.math1), (2, &args.math2)] {
+        let Some(text) = text else { continue };
+        let op = if text.eq_ignore_ascii_case("off") {
+            Ok(None)
+        } else {
+            keyword(MathOp::parse, text).map(Some)
+        };
+        step(format!("math{n}"), op.and_then(|op| s.set_math(n, op)));
     }
     if let Some(text) = &args.trigger_mode {
         step(

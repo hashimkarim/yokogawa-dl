@@ -19,7 +19,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use yokogawa_dl::{
-    AcquireMode, Coupling, DIVISOR, Error, Measure, Scope, Span, Transfer, Waveform,
+    AcquireMode, Coupling, DIVISOR, Error, MATH1, MathOp, Measure, Scope, Span, Spectrum, Transfer,
+    Waveform,
 };
 
 // ---- the conversations ----
@@ -60,7 +61,17 @@ fn transfers<T: Read + Write>(s: &mut Scope<T>) {
     assert!((full.max() - max).abs() <= step / 2.0, "{max}");
     assert!((full.min() - min).abs() <= step / 2.0, "{min}");
 
-    let mut read = |span, fast| s.waveform_with(1, &Transfer { span, fast }).unwrap();
+    let mut read = |span, fast| {
+        s.waveform_with(
+            1,
+            &Transfer {
+                span,
+                fast,
+                back: 0,
+            },
+        )
+        .unwrap()
+    };
     let same_time = |a: f64, b: f64| assert!((a - b).abs() < full.dt / 100.0, "{a} {b}");
 
     let fast = read(Span::Full, true);
@@ -95,6 +106,85 @@ fn transfers<T: Read + Write>(s: &mut Scope<T>) {
     let again: Waveform = s.waveform(1).unwrap();
     assert_eq!(again, full);
     s.start().unwrap();
+}
+
+/// Older records are other records, and a math trace computes the same record
+/// as the channel beside it. MATH1 is put back, also if it was off.
+fn history_and_math<T: Read + Write>(s: &mut Scope<T>) {
+    let op = s.query(":MATH1:OPERation?").unwrap();
+    let shown = s.query(":MATH1:DISPlay?").unwrap();
+    s.set_math(1, None).unwrap();
+    s.stop().unwrap();
+    let held = s.history().unwrap();
+    assert!(held >= 2, "let it run longer before recording");
+    let back = |back| Transfer {
+        back,
+        ..Transfer::default()
+    };
+
+    let newest = s.waveform(1).unwrap();
+    let older = s.waveform_with(1, &back(1)).unwrap();
+    assert_ne!(newest.raw, older.raw);
+    let too_old = s.waveform_with(1, &back(held + 1));
+    assert!(matches!(too_old, Err(Error::Argument(_))), "{too_old:?}");
+    // Reading an older record must not leave it selected.
+    assert_eq!(s.waveform(1).unwrap(), newest);
+
+    let off = s.waveform(MATH1);
+    assert!(matches!(off, Err(Error::Argument(_))), "{off:?}");
+    s.set_math(1, MathOp::parse("1")).unwrap();
+    assert_eq!(s.math(1).unwrap(), Some(MathOp::Through(1)));
+    let close = |a: &Waveform, b: &Waveform| {
+        let step = b.range / DIVISOR * 128.0;
+        assert_eq!(a.volts.len(), b.volts.len());
+        assert!((a.t0 - b.t0).abs() < b.dt / 100.0);
+        for (a, b) in a.volts.iter().zip(&b.volts) {
+            assert!((a - b).abs() < step / 2.0, "{a} {b}");
+        }
+    };
+    close(&s.waveform(MATH1).unwrap(), &newest);
+    close(&s.waveform_with(MATH1, &back(1)).unwrap(), &older);
+
+    let not_a_spectrum = s.spectrum(1);
+    assert!(matches!(not_a_spectrum, Err(Error::Argument(_))));
+    s.set_math(1, MathOp::parse("fft1")).unwrap();
+    assert!(matches!(s.waveform(MATH1), Err(Error::Argument(_))));
+    let spectrum = s.spectrum(1).unwrap();
+    assert_is_spectrum(&spectrum, &newest);
+
+    s.set(&format!(":MATH1:OPERation {op};DISPlay {shown}"))
+        .unwrap();
+    s.start().unwrap();
+}
+
+/// Compares with our own transform at the frequencies the library reports, so
+/// a wrong axis fails. Expects the scope's Hanning window and 1000 points.
+fn assert_is_spectrum(spectrum: &Spectrum, wave: &Waveform) {
+    use std::f64::consts::TAU;
+    let points = 1000;
+    let stride = wave.volts.len() / points;
+    let ours: Vec<f64> = (0..spectrum.db.len())
+        .map(|i| {
+            let turns = i as f64 * spectrum.df * stride as f64 * wave.dt;
+            let (mut re, mut im) = (0.0, 0.0);
+            for (n, v) in wave.volts.iter().step_by(stride).take(points).enumerate() {
+                let hanning = 0.5 - 0.5 * (TAU * n as f64 / points as f64).cos();
+                re += v * hanning * (TAU * turns * n as f64).cos();
+                im += v * hanning * (TAU * turns * n as f64).sin();
+            }
+            10.0 * (re * re + im * im + 1e-12).log10()
+        })
+        .collect();
+    // Skip the bins at 0 Hz, where rounding dominates.
+    let (a, b) = (&ours[2..], &spectrum.db[2..]);
+    let mean = |x: &[f64]| x.iter().sum::<f64>() / x.len() as f64;
+    let (ma, mb) = (mean(a), mean(b));
+    let product = |x: &[f64], mx: f64, y: &[f64], my: f64| -> f64 {
+        x.iter().zip(y).map(|(x, y)| (x - mx) * (y - my)).sum()
+    };
+    let correlation =
+        product(a, ma, b, mb) / (product(a, ma, a, ma) * product(b, mb, b, mb)).sqrt();
+    assert!(correlation > 0.99, "{correlation}");
 }
 
 /// A single shot that waits 2 s is asked for with 0.1 s of patience. The next
@@ -219,6 +309,11 @@ fn transfers_replay() {
 }
 
 #[test]
+fn history_and_math_replay() {
+    replay("history_and_math", history_and_math);
+}
+
+#[test]
 fn late_reply_replay() {
     replay("late_reply", late_reply);
 }
@@ -319,6 +414,8 @@ fn record_all() {
         transfers(&mut prepare(1e-3));
         drop(prepare(1e-6));
         record("transfers", transfers);
+        std::thread::sleep(Duration::from_secs(1)); // to fill the history
+        record("history_and_math", history_and_math);
         record("rejected_query", rejected_query);
     });
     let mut s = open();

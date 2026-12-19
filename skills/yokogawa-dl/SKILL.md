@@ -29,6 +29,10 @@ standing at it. Read before you change anything, and put things back.
    `from_s`/`to_s` around what you found. `fast: true` halves the time and the
    voltage detail. Do not take rise times, frequency, mean or RMS from an
    overview.
+   If the event was a few triggers ago, stop the scope, ask `history`, and
+   `capture` with `back`. For the voltage between two probes, set `math1: "1-2"`
+   with `configure` and capture `math: [1]`; note what math1 was and put it
+   back, because `save_setup` does not include it.
 3. `screenshot` when the user's question is about what the screen shows
    (cursors, zoom, measurements on screen) or to check your setup visually.
 4. Before changing settings, `save_setup` under a name; when done,

@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::time::Duration;
 
-use yokogawa_dl::{Error, Measure, Scope, Setup, Span, Transfer, Waveform};
+use yokogawa_dl::{Error, MathOp, Measure, Scope, Setup, Span, Transfer, Waveform};
 
 type SerialScope = Scope<Box<dyn yokogawa_dl::serialport::SerialPort>>;
 
@@ -19,6 +19,7 @@ pub struct DlTransfer {
     overview: u32,
     decimate: c_int,
     fast: c_int,
+    back: u32,
 }
 
 const DL_OK: c_int = 0;
@@ -550,6 +551,7 @@ pub unsafe extern "C" fn dl_capture_with(
                     t.decimate == 0,
                 ),
                 fast: t.fast != 0,
+                back: t.back,
             }
         }
     };
@@ -562,6 +564,74 @@ pub unsafe extern "C" fn dl_capture_with(
         }
         Err(e) => fail(e),
     }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dl_history(scope: *mut DlScope, older: *mut u32) -> c_int {
+    let s = scope_or_fail!(scope);
+    unsafe { put(s.history(), older) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dl_math(
+    scope: *mut DlScope,
+    math: u8,
+    out: *mut c_char,
+    out_len: usize,
+) -> c_int {
+    match scope_or_fail!(scope).math(math) {
+        Ok(op) => {
+            let text = op.map_or("off".into(), |op| op.to_string());
+            unsafe { copy_out(&text, out, out_len) }
+        }
+        Err(e) => fail(e),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dl_set_math(scope: *mut DlScope, math: u8, op: *const c_char) -> c_int {
+    let s = scope_or_fail!(scope);
+    let Some(name) = (unsafe { text(op) }) else {
+        return argument("op is NULL or not UTF-8");
+    };
+    let op = if name.eq_ignore_ascii_case("off") {
+        None
+    } else if let Some(op) = MathOp::parse(name) {
+        Some(op)
+    } else {
+        return argument(&format!("unknown math {name:?}"));
+    };
+    s.set_math(math, op).map_or_else(fail, |()| DL_OK)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dl_spectrum(
+    scope: *mut DlScope,
+    math: u8,
+    hz_per_point: *mut f64,
+    db: *mut f64,
+    capacity: usize,
+    count: *mut usize,
+) -> c_int {
+    let s = scope_or_fail!(scope);
+    if hz_per_point.is_null() || db.is_null() || count.is_null() {
+        return argument("hz_per_point, db or count is NULL");
+    }
+    let spectrum = match s.spectrum(math) {
+        Ok(spectrum) => spectrum,
+        Err(e) => return fail(e),
+    };
+    let n = spectrum.db.len();
+    unsafe {
+        *hz_per_point = spectrum.df;
+        *count = n;
+        std::ptr::copy_nonoverlapping(spectrum.db.as_ptr(), db, n.min(capacity));
+    }
+    if n > capacity {
+        set_error(format!("spectrum has {n} points, buffer holds {capacity}"));
+        return DL_ERR_BUFFER;
+    }
+    DL_OK
 }
 
 #[unsafe(no_mangle)]

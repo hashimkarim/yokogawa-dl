@@ -2,7 +2,10 @@
 
 use std::io::{Read, Write};
 
-use crate::{Error, Result, Scope, Waveform, check_channel};
+use crate::{Error, MATH1, MathOp, Result, Scope, Waveform, check_trace, trace_name};
+
+/// Undoes what an overview or an older record sets on the scope.
+pub(crate) const WHOLE_NEWEST: &str = ":WAVeform:DLENgth AUTO;RECord 0";
 
 /// Which samples to download.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -48,6 +51,9 @@ pub struct Transfer {
     /// One byte per sample instead of two: half the time and half the vertical
     /// resolution. The scope rounds down, so a value can be one ADC step low.
     pub fast: bool,
+    /// Which record: 0 is the newest, 1 the one before it, up to
+    /// [`Scope::history`].
+    pub back: u32,
 }
 
 impl Transfer {
@@ -58,7 +64,7 @@ impl Transfer {
                 points,
                 peaks: true,
             },
-            fast: false,
+            ..Transfer::default()
         }
     }
 
@@ -98,41 +104,90 @@ fn window(
 }
 
 impl<T: Read + Write> Scope<T> {
-    /// [`Scope::waveform`] with a choice of what to download.
-    pub fn waveform_with(&mut self, channel: u8, transfer: &Transfer) -> Result<Waveform> {
-        check_channel(channel)?;
-        transfer.check()?;
-        if self.thinned {
-            self.stop_thinning()?;
-        }
-        let format = if transfer.fast { "BYTE" } else { "WORD" };
-        self.set(&format!(
-            ":WAVeform:TRACe {channel};FORMat {format};BYTeorder LSBFirst"
-        ))?;
-        let full = self.record_points()?;
-        let Span::Overview { points, peaks } = transfer.span else {
-            return self.read_samples(channel, transfer, full, full);
-        };
-        let method = if peaks { "PP" } else { "DECimation" };
-        self.thinned = true;
-        let wave = self
-            .set(&format!(":WAVeform:COMPression {method};DLENgth {points}"))
-            .and_then(|()| self.record_points())
-            .and_then(|sent| self.read_samples(channel, transfer, full, sent));
-        let restored = self.stop_thinning();
-        let wave = wave?;
-        restored?;
-        Ok(wave)
+    /// How many older records the scope holds besides the newest, for
+    /// [`Transfer::back`]. The scope must be stopped: a running one says 0.
+    /// The records stay until it runs again, also across settings changes.
+    pub fn history(&mut self) -> Result<u32> {
+        // The plain `RECord?` answers with the oldest record as well on F1.12,
+        // not with the one selected.
+        Ok(self.query_f64(":WAVeform:RECord? MINimum")?.abs() as u32)
     }
 
-    fn stop_thinning(&mut self) -> Result<()> {
-        self.set(":WAVeform:DLENgth AUTO")?;
-        self.thinned = false;
+    /// [`Scope::waveform`] with a choice of what to download.
+    pub fn waveform_with(&mut self, channel: u8, transfer: &Transfer) -> Result<Waveform> {
+        check_trace(channel)?;
+        transfer.check()?;
+        if channel >= MATH1 {
+            // The scope sends stale samples for a trace that is off.
+            let name = trace_name(channel);
+            match self.math(channel - MATH1 + 1)? {
+                None => return Err(Error::Argument(format!("{name} is off"))),
+                Some(MathOp::Spectrum(_)) => {
+                    return Err(Error::Argument(format!(
+                        "{name} is a spectrum, not a waveform: read it as a spectrum"
+                    )));
+                }
+                Some(_) => {}
+            }
+        }
+        self.read_trace(channel, transfer)
+    }
+
+    pub(crate) fn read_trace(&mut self, trace: u8, transfer: &Transfer) -> Result<Waveform> {
+        if self.altered {
+            self.reset_transfer()?;
+        }
+        if transfer.back > 0 {
+            // The scope takes a record it does not hold and sends the oldest.
+            let held = self.history()?;
+            if transfer.back > held {
+                return Err(Error::Argument(format!(
+                    "the scope holds {held} older records, not {}",
+                    transfer.back
+                )));
+            }
+        }
+        self.altered = transfer.back > 0 || matches!(transfer.span, Span::Overview { .. });
+        let wave = self.select_and_read(trace, transfer);
+        if self.altered {
+            let reset = self.reset_transfer();
+            let wave = wave?;
+            return reset.map(|()| wave);
+        }
+        wave
+    }
+
+    fn select_and_read(&mut self, trace: u8, transfer: &Transfer) -> Result<Waveform> {
+        let name = if trace < MATH1 {
+            trace.to_string()
+        } else {
+            trace_name(trace).to_uppercase()
+        };
+        let format = if transfer.fast { "BYTE" } else { "WORD" };
+        self.set(&format!(
+            ":WAVeform:TRACe {name};FORMat {format};BYTeorder LSBFirst"
+        ))?;
+        if transfer.back > 0 {
+            self.set(&format!(":WAVeform:RECord -{}", transfer.back))?;
+        }
+        let full = self.record_points()?;
+        let mut sent = full;
+        if let Span::Overview { points, peaks } = transfer.span {
+            let method = if peaks { "PP" } else { "DECimation" };
+            self.set(&format!(":WAVeform:COMPression {method};DLENgth {points}"))?;
+            sent = self.record_points()?;
+        }
+        self.read_samples(trace, transfer, full, sent)
+    }
+
+    fn reset_transfer(&mut self) -> Result<()> {
+        self.set(WHOLE_NEWEST)?;
+        self.altered = false;
         Ok(())
     }
 
     /// Points the scope would send for the selected trace.
-    fn record_points(&mut self) -> Result<usize> {
+    pub(crate) fn record_points(&mut self) -> Result<usize> {
         let len = self.query_f64(":WAVeform:LENGth?")? as usize;
         if len == 0 {
             return Err(Error::Parse {
@@ -192,8 +247,8 @@ impl<T: Read + Write> Scope<T> {
     /// from the record the scope has now.
     pub fn transfer_seconds(&mut self, channels: usize, transfer: &Transfer) -> Result<f64> {
         transfer.check()?;
-        if self.thinned {
-            self.stop_thinning()?;
+        if self.altered {
+            self.reset_transfer()?;
         }
         let full = self.record_points()?;
         let points = match transfer.span {

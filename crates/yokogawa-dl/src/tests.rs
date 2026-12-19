@@ -422,10 +422,57 @@ fn a_bad_transfer_is_an_argument_error_not_a_timeout() {
             peaks: true,
         },
     ] {
-        let t = Transfer { span, fast: false };
+        let t = Transfer {
+            span,
+            ..Transfer::default()
+        };
         assert!(matches!(
             s.capture_many_with(&[1], &t),
             Err(Error::Argument(_))
         ));
     }
+}
+
+#[test]
+fn math_reads_back_what_it_writes() {
+    for (text, reply) in [
+        ("1+2", "PLUS,1,2"),
+        ("1-2", "MIN,1,2"),
+        ("1*2", "MULT,1,2"),
+        ("1", "THR,1"),
+        ("fft1", "PS,1"),
+    ] {
+        let op = MathOp::parse(text).unwrap();
+        assert_eq!(op.to_string(), text);
+        let mut s = scope(vec![
+            (":MATH1:DISPlay?", b"1\n".to_vec()),
+            (":MATH1:OPERation?", format!("{reply}\n").into_bytes()),
+        ]);
+        assert_eq!(s.math(1).unwrap(), Some(op));
+    }
+    for bad in ["", "1+", "5", "1-9", "fft", "1/2", "off"] {
+        assert_eq!(MathOp::parse(bad), None, "{bad}");
+    }
+}
+
+/// Sent anyway, these would leave an error box on the scope.
+#[test]
+fn math_refuses_channels_the_trace_cannot_take() {
+    let mut s = scope(vec![]);
+    let sum = MathOp::parse("1+2");
+    assert!(matches!(s.set_math(2, sum), Err(Error::Argument(_))));
+    assert!(matches!(s.set_math(3, sum), Err(Error::Argument(_))));
+}
+
+#[test]
+fn traces_have_names_for_people_and_files() {
+    for (trace, name) in [(1, "ch1"), (4, "ch4"), (MATH1, "math1"), (MATH2, "math2")] {
+        assert_eq!(trace_name(trace), name);
+        assert_eq!(parse_trace(&name.to_uppercase()), Some(trace));
+    }
+    assert_eq!(parse_trace("2"), Some(2));
+    assert_eq!(parse_trace("5"), None, "not a channel");
+    let wave = |t| Waveform::from_raw(t, &[0], 1.0, 0.0, 1e6, 0.0);
+    let csv = to_csv_many(&[wave(1), wave(MATH1)]).unwrap();
+    assert_eq!(csv.lines().next(), Some("time_s,ch1_v,math1"));
 }

@@ -21,6 +21,8 @@ mod capture;
 pub use capture::Capture;
 mod devices;
 pub use devices::{Device, Devices, Drift, Reported, product};
+mod math;
+pub use math::{MathOp, Spectrum};
 mod screen;
 mod settings;
 mod setup;
@@ -30,7 +32,7 @@ pub use transfer::{Span, Transfer};
 mod waveform;
 pub use serialport;
 pub use settings::{AcquireMode, Coupling, Slope, TriggerMode, TriggerSource};
-pub use waveform::{DIVISOR, Waveform, to_csv_many};
+pub use waveform::{DIVISOR, MATH1, MATH2, Waveform, parse_trace, to_csv_many, trace_name};
 
 /// Everything that can go wrong talking to the scope.
 #[derive(Debug, thiserror::Error)]
@@ -164,8 +166,9 @@ pub struct Scope<T: Read + Write> {
     /// Numbers the resync questions, so a late answer to an earlier one is not
     /// taken for the current one.
     resyncs: usize,
-    /// The scope may still be set to thin records (see [`Span::Overview`]).
-    thinned: bool,
+    /// The scope may still be set to thin records or to read an older one
+    /// (see [`Transfer`]).
+    altered: bool,
 }
 
 impl Scope<Box<dyn serialport::SerialPort>> {
@@ -180,9 +183,9 @@ impl Scope<Box<dyn serialport::SerialPort>> {
             .open()?;
         let mut scope = Scope::new(port)?;
         scope.baud = baud;
-        // A program stopped halfway through an overview leaves the scope
-        // thinning every later read.
-        scope.write(":WAVeform:DLENgth AUTO")?;
+        // A program stopped halfway through an overview or an older record
+        // leaves the scope sending those for every later read.
+        scope.write(transfer::WHOLE_NEWEST)?;
         Ok(scope)
     }
 }
@@ -199,7 +202,7 @@ impl<T: Read + Write> Scope<T> {
             pending: Vec::new(),
             unsure: false,
             resyncs: 0,
-            thinned: false,
+            altered: false,
         };
         scope.io.write_all(b"\n")?;
         scope.drain()?;
@@ -479,7 +482,9 @@ impl<T: Read + Write> Scope<T> {
                 .map(|&c| self.waveform_with(c, transfer))
                 .collect()
             {
-                Err(Error::EmptyRecord) if may_rerun && Instant::now() < deadline => {
+                Err(Error::EmptyRecord)
+                    if may_rerun && transfer.back == 0 && Instant::now() < deadline =>
+                {
                     let record = Duration::from_secs_f64((self.timebase()? * 10.0).max(0.0));
                     self.start()?;
                     std::thread::sleep(record + Duration::from_millis(200));
@@ -490,7 +495,7 @@ impl<T: Read + Write> Scope<T> {
         }
     }
 
-    /// Reads the record of one channel (1-4) as volts. The scope must be
+    /// Reads the record of one channel (1-4, [`MATH1`] or [`MATH2`]) as volts. The scope must be
     /// stopped: a running DL1640 sends an empty record. [`Scope::capture`]
     /// handles that. Changes only the `:WAVeform` transfer settings (trace,
     /// format, byte order, start/end).
@@ -556,6 +561,14 @@ impl<T: Read + Write> Scope<T> {
             self.fill(deadline, wait)?;
         }
         Ok(self.pending.drain(..n).collect())
+    }
+}
+
+fn check_trace(trace: u8) -> Result<()> {
+    if (1..=MATH2).contains(&trace) {
+        Ok(())
+    } else {
+        Err(Error::Argument(format!("trace {trace} is not 1-{MATH2}")))
     }
 }
 

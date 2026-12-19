@@ -82,6 +82,31 @@ def test_capture_options(scope):
         scope.start()
 
 
+def test_history_and_math(scope):
+    before = scope.running
+    op, shown = scope.query(":MATH1:OPERation?"), scope.query(":MATH1:DISPlay?")
+    scope.stop()
+    try:
+        assert scope.history() > 0
+        scope.set_math(1, "1")
+        assert scope.math(1) == "1"
+        step = scope.vdiv(1) / 24
+        for back in (0, 1):
+            assert (scope.capture(dl.MATH1, back=back).volts
+                    == pytest.approx(scope.capture(1, back=back).volts, abs=step / 2))
+        with pytest.raises(ValueError):
+            scope.capture(1, back=100000)
+        scope.set_math(1, "fft1")
+        df, levels = scope.spectrum(1)
+        assert df > 0 and len(levels) > 100
+        with pytest.raises(ValueError):
+            scope.capture(dl.MATH1)
+    finally:
+        scope.write(f":MATH1:OPERation {op};DISPlay {shown}")
+        if before:
+            scope.start()
+
+
 def test_screenshot_is_png(scope):
     png = scope.screenshot()
     assert isinstance(png, bytes)

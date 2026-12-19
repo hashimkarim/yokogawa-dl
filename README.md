@@ -90,6 +90,26 @@ options trade something for speed; times are for a 10,020-point record at
 - Do not take rise times, frequency, mean or RMS from an overview that keeps
   the peaks: its points are not evenly spaced samples.
 
+## Older records and computed traces
+
+- **History.** The scope keeps the records of earlier triggers. Stop it, ask
+  how many it holds (`dl history`), and read one with `--back N`: 1 is the one
+  before the newest. It stays until the scope runs again, also if you change
+  settings meanwhile.
+- **Math.** `dl math 1 1-2` makes MATH1 the difference of CH1 and CH2, also on
+  a stopped record; `1+2`, `1*2`, `1` and `off` work too. `dl wave math1` reads
+  it, with any of the options above. MATH1 takes channels 1 and 2, MATH2 takes
+  3 and 4. A saved setup does not include math.
+- **Spectrum.** `dl math 1 fft1`, then `dl spectrum 1`. The window and the
+  number of points are those of the scope's MATH menu. The scope computes it
+  from every Nth sample so the whole record fits, without filtering first: a
+  signal above half that lower rate appears at a wrong, lower frequency. Use a
+  faster timebase if in doubt. The record must have at least as many samples as
+  the FFT has points.
+- F1.12 computes a product wrongly when a channel has an offset: it counts the
+  offset twice. Set both offsets to 0, or multiply the two captures yourself.
+- A math trace with manual scale has steps as coarse as that scale.
+
 ## Scaling
 
 `volts = range × raw / 3072 + offset`, from `:WAVeform:RANGe?` and
@@ -109,6 +129,8 @@ target/release/dl wave 1 --single 5          # wait up to 5 s for a trigger, the
 target/release/dl wave 1 --overview 1000     # the whole record, thinned
 target/release/dl wave 1 --from -20e-6 --to 50e-6   # seconds from the trigger
 target/release/dl wave 1 --fast              # half the voltage detail, twice the speed
+target/release/dl wave 1 --back 3            # three triggers ago (dl stop; dl history)
+target/release/dl math 1 1-2                 # MATH1 = CH1 - CH2; then dl wave math1
 target/release/dl single 10                  # exit 2 if no trigger
 target/release/dl screenshot screen.png
 target/release/dl save-setup -o bench.setup   # one command group per line
@@ -152,7 +174,7 @@ if scope.single(std::time::Duration::from_secs(5))? {
 // Or choose what to download:
 use yokogawa_dl::{Span, Transfer};
 let overview = scope.capture_many_with(&[1], &Transfer::overview(1000))?;
-let part = Transfer { span: Span::Time { from: -20e-6, to: 50e-6 }, fast: true };
+let part = Transfer { span: Span::Time { from: -20e-6, to: 50e-6 }, ..Transfer::default() };
 let part = scope.capture_many_with(&[1], &part)?;
 ```
 
@@ -202,7 +224,7 @@ Errors: `TimeoutError` (no reply), `dl.ScopeError` (scope rejected a command),
 
 - read-only: `identify` (with the device profile and any firmware change),
   `show`, `measure`, `capture` (statistics plus a CSV path), `screenshot` (PNG
-  image), `errors`, `save_setup`, `query`, `devices`, `disconnect`
+  image), `history`, `spectrum`, `errors`, `save_setup`, `query`, `devices`, `disconnect`
 - `--allow-write` adds: `configure`, `start`, `stop`, `single`,
   `restore_setup`, `write`
 

@@ -9,8 +9,8 @@ use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
 use dl::{
-    AcquireMode, Coupling, Error, Measure, Slope, Span, Transfer, TriggerMode, TriggerSource,
-    Waveform as RsWaveform,
+    AcquireMode, Coupling, Error, MathOp, Measure, Slope, Span, Transfer, TriggerMode,
+    TriggerSource, Waveform as RsWaveform,
 };
 
 type SerialScope = dl::Scope<Box<dyn dl::serialport::SerialPort>>;
@@ -144,8 +144,9 @@ impl Scope {
     /// are seconds from the trigger; `overview` is the whole record thinned to
     /// at most about that many points (1000 or more), keeping the peaks, or
     /// every Nth sample with `decimate`; `fast` halves the time and the
-    /// voltage steps.
-    #[pyo3(signature = (channel, *, start=None, stop=None, overview=None, decimate=false, fast=false))]
+    /// voltage steps; `back` picks an older record, up to history().
+    /// `channel` can also be MATH1 or MATH2.
+    #[pyo3(signature = (channel, *, start=None, stop=None, overview=None, decimate=false, fast=false, back=0))]
     #[allow(clippy::too_many_arguments)]
     fn capture(
         &self,
@@ -156,14 +157,24 @@ impl Scope {
         overview: Option<u32>,
         decimate: bool,
         fast: bool,
+        back: u32,
     ) -> PyResult<Waveform> {
-        let waves = self.capture_many(py, vec![channel], start, stop, overview, decimate, fast)?;
+        let waves = self.capture_many(
+            py,
+            vec![channel],
+            start,
+            stop,
+            overview,
+            decimate,
+            fast,
+            back,
+        )?;
         Ok(waves.into_iter().next().expect("one channel, one waveform"))
     }
 
     /// Like capture() for several channels, all from one frozen record.
     /// Takes the same options.
-    #[pyo3(signature = (channels, *, start=None, stop=None, overview=None, decimate=false, fast=false))]
+    #[pyo3(signature = (channels, *, start=None, stop=None, overview=None, decimate=false, fast=false, back=0))]
     #[allow(clippy::too_many_arguments)]
     fn capture_many(
         &self,
@@ -174,6 +185,7 @@ impl Scope {
         overview: Option<u32>,
         decimate: bool,
         fast: bool,
+        back: u32,
     ) -> PyResult<Vec<Waveform>> {
         if overview.is_some() && (start.is_some() || stop.is_some()) {
             return Err(PyValueError::new_err(
@@ -183,9 +195,41 @@ impl Scope {
         let transfer = Transfer {
             span: Span::pick(start, stop, overview, !decimate),
             fast,
+            back,
         };
         let waves = self.with(py, move |s| s.capture_many_with(&channels, &transfer))?;
         Ok(waves.into_iter().map(Waveform).collect())
+    }
+
+    /// How many older records the scope holds, for `back`. Stop the scope
+    /// first: a running one holds none.
+    fn history(&self, py: Python<'_>) -> PyResult<u32> {
+        self.with(py, |s| s.history())
+    }
+
+    /// What MATH1 or MATH2 (`math` 1 or 2) computes: "1+2", "1-2", "1*2", "1"
+    /// (the channel itself), "fft1", or None if it is off.
+    fn math(&self, py: Python<'_>, math: u8) -> PyResult<Option<String>> {
+        let op = self.with(py, move |s| s.math(math))?;
+        Ok(op.map(|op| op.to_string()))
+    }
+
+    /// MATH1 takes channels 1 and 2, MATH2 takes 3 and 4. None switches the
+    /// trace off. Keep channel offsets at 0 for a product: F1.12 counts them
+    /// twice. save_setup() does not include math.
+    #[pyo3(signature = (math, op))]
+    fn set_math(&self, py: Python<'_>, math: u8, op: Option<&str>) -> PyResult<()> {
+        let op = op
+            .map(|text| keyword(MathOp::parse, text, "math"))
+            .transpose()?;
+        self.with(py, move |s| s.set_math(math, op))
+    }
+
+    /// The spectrum from a math trace set to "fft<channel>", as
+    /// (hertz between points, levels in dB from 0 Hz up).
+    fn spectrum(&self, py: Python<'_>, math: u8) -> PyResult<(f64, Vec<f64>)> {
+        let spectrum = self.with(py, move |s| s.spectrum(math))?;
+        Ok((spectrum.df, spectrum.db))
     }
 
     /// One single-trigger acquisition: arms the scope and waits up to
@@ -452,8 +496,8 @@ impl Waveform {
     }
     fn __repr__(&self) -> String {
         format!(
-            "<Waveform CH{} {} points dt={:.3e}s p-p={:.4}V>",
-            self.0.channel,
+            "<Waveform {} {} points dt={:.3e}s p-p={:.4}V>",
+            dl::trace_name(self.0.channel).to_uppercase(),
             self.0.volts.len(),
             self.0.dt,
             self.0.peak_to_peak()
@@ -466,6 +510,8 @@ fn yokogawa_dl(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Scope>()?;
     m.add_class::<Waveform>()?;
     m.add_function(wrap_pyfunction!(to_csv_many, m)?)?;
+    m.add("MATH1", dl::MATH1)?;
+    m.add("MATH2", dl::MATH2)?;
     m.add("DlError", m.py().get_type::<DlError>())?;
     m.add("ScopeError", m.py().get_type::<ScopeError>())?;
     Ok(())

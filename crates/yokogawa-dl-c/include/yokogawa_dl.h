@@ -28,6 +28,10 @@ extern "C" {
 #define DL_ERR_EMPTY -6    /* empty record: acquisition was running */
 #define DL_ERR_BUFFER -7   /* reply longer than the caller's buffer */
 
+/* The computed traces, wherever a capture takes a channel (see dl_set_math). */
+#define DL_MATH1 5
+#define DL_MATH2 6
+
 typedef struct dl_scope dl_scope;
 typedef struct dl_waveform dl_waveform;
 
@@ -82,12 +86,31 @@ typedef struct {
     uint32_t overview;
     int decimate; /* thin by keeping every Nth sample; spikes can vanish */
     int fast;     /* one byte per sample: twice the speed, half the steps */
+    /* An older record: 1 is the one before the newest, up to dl_history(). */
+    uint32_t back;
 } dl_transfer;
 
 /* dl_capture_many with a choice of what to download. `transfer` may be NULL
  * for the whole record. */
 int dl_capture_with(dl_scope *scope, const uint8_t *channels, size_t count,
                     const dl_transfer *transfer, dl_waveform **out);
+
+/* How many older records the scope holds, for dl_transfer.back. Stop the scope
+ * first: a running one holds none. */
+int dl_history(dl_scope *scope, uint32_t *older);
+
+/* What MATH1 or MATH2 (math 1 or 2) computes: "1+2", "1-2", "1*2", "1" (the
+ * channel itself), "fft1" or "off". MATH1 takes channels 1 and 2, MATH2 takes
+ * 3 and 4. Keep channel offsets at 0 for a product: F1.12 counts them twice.
+ * dl_save_setup does not include math. */
+int dl_math(dl_scope *scope, uint8_t math, char *out, size_t out_len);
+int dl_set_math(dl_scope *scope, uint8_t math, const char *op);
+
+/* The spectrum from a math trace set to "fft<channel>": *count levels in dB
+ * from 0 Hz up, *hz_per_point apart. Returns DL_ERR_BUFFER if there are more
+ * than `capacity` (up to 5010); db then holds the first `capacity`. */
+int dl_spectrum(dl_scope *scope, uint8_t math, double *hz_per_point, double *db, size_t capacity,
+                size_t *count);
 
 /* One single-trigger acquisition: arms the scope and waits up to `seconds`
  * (100 ms steps). *triggered is 1 if it triggered. Leaves the trigger mode at

@@ -3,9 +3,30 @@
 /// against the scope's own MAX/MIN/RMS readings of the same stopped record.
 pub const DIVISOR: f64 = 3072.0;
 
+/// The computed traces, wherever a capture takes a channel. Their settings are
+/// [`crate::Scope::set_math`].
+pub const MATH1: u8 = 5;
+pub const MATH2: u8 = 6;
+
+/// `ch1` to `ch4`, `math1`, `math2`.
+pub fn trace_name(trace: u8) -> String {
+    match trace {
+        MATH1 => "math1".into(),
+        MATH2 => "math2".into(),
+        _ => format!("ch{trace}"),
+    }
+}
+
+/// `1` to `4`, `ch1` to `ch4`, `math1` or `math2`.
+pub fn parse_trace(text: &str) -> Option<u8> {
+    let t = text.trim().to_ascii_lowercase();
+    (1..=MATH2).find(|&n| trace_name(n) == t || (n < MATH1 && n.to_string() == t))
+}
+
 /// One channel's record, scaled to volts.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Waveform {
+    /// 1-4, [`MATH1`] or [`MATH2`].
     pub channel: u8,
     /// Seconds between samples.
     pub dt: f64,
@@ -79,7 +100,8 @@ impl Waveform {
     }
 }
 
-/// `time_s,ch1_v,ch2_v,...` for waveforms from one record (see
+/// `time_s,ch1_v,ch2_v,...` (a computed trace is `math1`: its unit depends on
+/// what it computes) for waveforms from one record (see
 /// `Scope::capture_many`). Fails unless all share length, dt and t0.
 pub fn to_csv_many(waves: &[Waveform]) -> Option<String> {
     let first = waves.first()?;
@@ -91,7 +113,8 @@ pub fn to_csv_many(waves: &[Waveform]) -> Option<String> {
     }
     let mut out = String::from("time_s");
     for w in waves {
-        out.push_str(&format!(",ch{}_v", w.channel));
+        let unit = if w.channel < MATH1 { "_v" } else { "" };
+        out.push_str(&format!(",{}{unit}", trace_name(w.channel)));
     }
     out.push('\n');
     for i in 0..first.volts.len() {
