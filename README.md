@@ -243,6 +243,17 @@ DL_PORT=/dev/ttyUSB0 cargo test -p yokogawa-dl -- --ignored --test-threads=1
 DL_PORT=/dev/ttyUSB0 pytest python/tests                 # after installing the wheel
 ```
 
+`tests/recorded.rs` replays conversations recorded from a real DL1640
+(`tests/recordings/`), and fails if the library sends anything different from
+what the scope answered then. After a deliberate change to the commands sent,
+record them again (this changes settings, then restores them):
+
+```sh
+DL_PORT=/dev/ttyUSB0 cargo test -p yokogawa-dl --test recorded -- --ignored
+```
+
+CI runs everything that needs no scope.
+
 The hardware tests need a trace on CH1 and leave the run state as they found
 it. The Python suite sends one bad command on purpose, so clear the error box
 on the scope with ESC afterwards.

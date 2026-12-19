@@ -1,0 +1,11 @@
+> 
+> :COMMunicate:HEADer OFF;VERBose OFF
+> :BOGUS?
+> :COMMunicate:HEADer OFF;HEADer?;:STATus:ERRor?;:COMMunicate:HEADer?;HEADer?
+< 0;113,\"Undefined header;:BOGUS?\";0;0\n
+> :STATus:ERRor?
+< 0,\"No error\"\n
+> *IDN?
+< YOKOGAWA,701630,0,F1.12\n
+> :STATus:ERRor?
+< 0,\"No error\"\n

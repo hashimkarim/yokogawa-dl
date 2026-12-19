@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# No scope here: the hardware tests stay ignored, and tests/recorded.rs replays
+# conversations recorded from a real one.
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+
+  c:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release --locked -p yokogawa-dl-c
+      - name: Build the examples against the header and the library
+        run: |
+          for example in crates/yokogawa-dl-c/examples/*.c; do
+            cc -Wall -Wextra -Werror -Icrates/yokogawa-dl-c/include "$example" \
+              target/release/libyokogawa_dl.a -lpthread -ldl -lm \
+              -o "target/$(basename "$example" .c)"
+          done
+
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the wheel, install it, and load its tests
+        run: |
+          python3 -m venv target/venv
+          . target/venv/bin/activate
+          pip install 'maturin>=1.7,<2' pytest
+          maturin build --release --locked -m python/Cargo.toml -o target/wheels
+          pip install target/wheels/yokogawa_dl-*.whl
+          python -c 'import yokogawa_dl; yokogawa_dl.Scope; yokogawa_dl.to_csv_many'
+          pytest python/tests

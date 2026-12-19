@@ -1,0 +1,19 @@
+> 
+> :COMMunicate:HEADer OFF;VERBose OFF
+> :TRIGger:MODE?
+< AUTO\n
+> :SSTart? 20
+> :COMMunicate:HEADer OFF;HEADer?;:STATus:ERRor?;:COMMunicate:HEADer?;HEADer?
+> :COMMunicate:HEADer OFF;HEADer?;:STATus:ERRor?;:COMMunicate:HEADer?;HEADer?;HEADer?
+< 0;410,\"Query INTERRUPTED;\";0;0;0\n
+> :STATus:ERRor?
+< 0,\"No error\"\n
+> *IDN?
+< YOKOGAWA,701630,0,F1.12\n
+> :TRIGger:MODE AUTO
+> :STATus:ERRor?
+< 0,\"No error\"\n
+> :TRIGger:MODE?
+< AUTO\n
+> :STATus:ERRor?
+< 0,\"No error\"\n
