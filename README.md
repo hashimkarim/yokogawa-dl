@@ -66,6 +66,30 @@ benchmate (a separate project), which is built on it.
 - At 57600 baud a 2004-point record takes about 1.3 s including the setup
   queries. Long records scale with their size (about 2 bytes per point).
 
+## Faster captures
+
+By default a capture downloads the whole record at full resolution. These
+options trade something for speed; times are for a 10,020-point record at
+57600 baud on the DL1640.
+
+| Option | Time | What you give up |
+|---|---|---|
+| whole record (default) | 3.5 s | nothing |
+| `--fast`: one byte per sample | 1.8 s | half the voltage steps; readings can be one ADC step low |
+| `--from`/`--to`: a time window | by length (1000 points: 0.4 s) | everything outside the window |
+| `--overview N`: the scope thins the record | 0.4 s for 1002 points | detail between points |
+
+- `--overview` keeps the lowest and highest sample of each stretch, so narrow
+  spikes stay visible. With `--decimate` it keeps every Nth sample instead:
+  evenly spaced, but spikes can vanish.
+- The scope only thins to its own sizes (about 1000, 10,000, 100,000...) and
+  rounds N down to one of them. N is at least 1000.
+- `--fast` combines with either of the others; a window and an overview do not
+  combine. A useful pair: an overview to find the event, then `--from`/`--to`
+  around it.
+- Do not take rise times, frequency, mean or RMS from an overview that keeps
+  the peaks: its points are not evenly spaced samples.
+
 ## Scaling
 
 `volts = range × raw / 3072 + offset`, from `:WAVeform:RANGe?` and
@@ -82,6 +106,9 @@ target/release/dl measure 1 pp rms freq
 target/release/dl show                        # vertical, timebase, trigger, acquisition
 target/release/dl wave 1 2 -o ch12.csv       # time_s,ch1_v,ch2_v from one record
 target/release/dl wave 1 --single 5          # wait up to 5 s for a trigger, then read
+target/release/dl wave 1 --overview 1000     # the whole record, thinned
+target/release/dl wave 1 --from -20e-6 --to 50e-6   # seconds from the trigger
+target/release/dl wave 1 --fast              # half the voltage detail, twice the speed
 target/release/dl single 10                  # exit 2 if no trigger
 target/release/dl screenshot screen.png
 target/release/dl save-setup -o bench.setup   # one command group per line
@@ -122,6 +149,11 @@ if scope.single(std::time::Duration::from_secs(5))? {
     let wave = scope.capture(1)?;
     println!("{} V p-p", wave.peak_to_peak());
 }
+// Or choose what to download:
+use yokogawa_dl::{Span, Transfer};
+let overview = scope.capture_many_with(&[1], &Transfer::overview(1000))?;
+let part = Transfer { span: Span::Time { from: -20e-6, to: 50e-6 }, fast: true };
+let part = scope.capture_many_with(&[1], &part)?;
 ```
 
 ### C
@@ -154,6 +186,7 @@ with dl.Scope("/dev/ttyUSB0") as scope:
     scope.trigger_level = 0.2
     if scope.single(5.0):
         wave = scope.capture(1)      # .volts, .times(), .dt, .t0, .to_csv()
+        part = scope.capture(1, start=-20e-6, stop=50e-6)   # or overview=1000, fast=True
     ch12 = dl.to_csv_many(scope.capture_many([1, 2]))
     open("screen.png", "wb").write(scope.screenshot())
     saved = scope.save_setup()       # restore_setup(saved) returns rejected groups
@@ -178,7 +211,8 @@ running scope for the transfer, then restart it.
 
 `query` only passes messages whose every `;` part is a query, and refuses
 queries that act (`*CAL?`, `*TST?`, `:SSTart?`) or send binary data.
-`capture` refuses transfers estimated over 60 s (`max_seconds`). The port is
+`capture` takes the options from "Faster captures" and refuses transfers
+estimated over 60 s (`max_seconds`). The port is
 opened on first use and held; `disconnect` frees it for the CLI, and a second
 program on the port gets a "port busy" error. Captures, screenshots and
 setups go to `$XDG_DATA_HOME/yokogawa-dl` (`--out-dir` / `DL_OUT_DIR`).

@@ -5,12 +5,21 @@ use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::time::Duration;
 
-use yokogawa_dl::{Error, Measure, Scope, Setup, Waveform};
+use yokogawa_dl::{Error, Measure, Scope, Setup, Span, Transfer, Waveform};
 
 type SerialScope = Scope<Box<dyn yokogawa_dl::serialport::SerialPort>>;
 
 pub struct DlScope(SerialScope);
 pub struct DlWaveform(Waveform);
+
+#[repr(C)]
+pub struct DlTransfer {
+    from: f64,
+    to: f64,
+    overview: u32,
+    decimate: c_int,
+    fast: c_int,
+}
 
 const DL_OK: c_int = 0;
 const DL_ERR_ARGUMENT: c_int = -1;
@@ -510,12 +519,41 @@ pub unsafe extern "C" fn dl_capture_many(
     count: usize,
     out: *mut *mut DlWaveform,
 ) -> c_int {
+    unsafe { dl_capture_with(scope, channels, count, std::ptr::null(), out) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dl_capture_with(
+    scope: *mut DlScope,
+    channels: *const u8,
+    count: usize,
+    transfer: *const DlTransfer,
+    out: *mut *mut DlWaveform,
+) -> c_int {
     let s = scope_or_fail!(scope);
     if channels.is_null() || out.is_null() || count == 0 {
         return argument("channels/out is NULL or count is 0");
     }
     let chans = unsafe { std::slice::from_raw_parts(channels, count) };
-    match s.capture_many(chans) {
+    let transfer = match unsafe { transfer.as_ref() } {
+        None => Transfer::default(),
+        Some(t) => {
+            let window = t.from != 0.0 || t.to != 0.0;
+            if window && t.overview != 0 {
+                return argument("give overview or from/to, not both");
+            }
+            Transfer {
+                span: Span::pick(
+                    window.then_some(t.from),
+                    window.then_some(t.to),
+                    (t.overview != 0).then_some(t.overview),
+                    t.decimate == 0,
+                ),
+                fast: t.fast != 0,
+            }
+        }
+    };
+    match s.capture_many_with(chans, &transfer) {
         Ok(waves) => {
             for (i, w) in waves.into_iter().enumerate() {
                 unsafe { *out.add(i) = Box::into_raw(Box::new(DlWaveform(w))) };

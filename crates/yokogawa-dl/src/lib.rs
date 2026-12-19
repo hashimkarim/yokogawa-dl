@@ -25,6 +25,8 @@ mod screen;
 mod settings;
 mod setup;
 pub use setup::{RejectedGroup, Setup};
+mod transfer;
+pub use transfer::{Span, Transfer};
 mod waveform;
 pub use serialport;
 pub use settings::{AcquireMode, Coupling, Slope, TriggerMode, TriggerSource};
@@ -162,6 +164,8 @@ pub struct Scope<T: Read + Write> {
     /// Numbers the resync questions, so a late answer to an earlier one is not
     /// taken for the current one.
     resyncs: usize,
+    /// The scope may still be set to thin records (see [`Span::Overview`]).
+    thinned: bool,
 }
 
 impl Scope<Box<dyn serialport::SerialPort>> {
@@ -176,6 +180,9 @@ impl Scope<Box<dyn serialport::SerialPort>> {
             .open()?;
         let mut scope = Scope::new(port)?;
         scope.baud = baud;
+        // A program stopped halfway through an overview leaves the scope
+        // thinning every later read.
+        scope.write(":WAVeform:DLENgth AUTO")?;
         Ok(scope)
     }
 }
@@ -192,6 +199,7 @@ impl<T: Read + Write> Scope<T> {
             pending: Vec::new(),
             unsure: false,
             resyncs: 0,
+            thinned: false,
         };
         scope.io.write_all(b"\n")?;
         scope.drain()?;
@@ -434,24 +442,43 @@ impl<T: Read + Write> Scope<T> {
     /// restarts it, waits one record length plus 200 ms, and tries again until
     /// the reply timeout runs out.
     pub fn capture_many(&mut self, channels: &[u8]) -> Result<Vec<Waveform>> {
+        self.capture_many_with(channels, &Transfer::default())
+    }
+
+    /// [`Scope::capture_many`] with a choice of what to download.
+    pub fn capture_many_with(
+        &mut self,
+        channels: &[u8],
+        transfer: &Transfer,
+    ) -> Result<Vec<Waveform>> {
         if channels.is_empty() {
             return Err(Error::Argument("no channels given".into()));
         }
+        transfer.check()?;
         let was_running = self.is_running()?;
         if was_running {
             self.stop()?;
         }
-        let waves = self.read_frozen(channels, was_running);
+        let waves = self.read_frozen(channels, transfer, was_running);
         if was_running {
             self.start()?;
         }
         waves
     }
 
-    fn read_frozen(&mut self, channels: &[u8], may_rerun: bool) -> Result<Vec<Waveform>> {
+    fn read_frozen(
+        &mut self,
+        channels: &[u8],
+        transfer: &Transfer,
+        may_rerun: bool,
+    ) -> Result<Vec<Waveform>> {
         let deadline = Instant::now() + self.timeout;
         loop {
-            match channels.iter().map(|&c| self.waveform(c)).collect() {
+            match channels
+                .iter()
+                .map(|&c| self.waveform_with(c, transfer))
+                .collect()
+            {
                 Err(Error::EmptyRecord) if may_rerun && Instant::now() < deadline => {
                     let record = Duration::from_secs_f64((self.timebase()? * 10.0).max(0.0));
                     self.start()?;
@@ -468,38 +495,7 @@ impl<T: Read + Write> Scope<T> {
     /// handles that. Changes only the `:WAVeform` transfer settings (trace,
     /// format, byte order, start/end).
     pub fn waveform(&mut self, channel: u8) -> Result<Waveform> {
-        check_channel(channel)?;
-        self.set(&format!(
-            ":WAVeform:TRACe {channel};FORMat WORD;BYTeorder LSBFirst"
-        ))?;
-        let len = self.query_f64(":WAVeform:LENGth?")? as usize;
-        if len == 0 {
-            return Err(Error::Parse {
-                command: ":WAVeform:LENGth?".into(),
-                reply: "0".into(),
-            });
-        }
-        self.set(&format!(":WAVeform:STARt 0;END {}", len - 1))?;
-        let range = self.query_f64(":WAVeform:RANGe?")?;
-        let offset = self.query_f64(":WAVeform:OFFSet?")?;
-        let sample_rate = self.query_f64(":WAVeform:SRATe?")?;
-        let trigger = self.query_f64(":WAVeform:TRIGger?")?;
-        let data = self.query_block(":WAVeform:SEND?")?;
-        if data.is_empty() {
-            return Err(Error::EmptyRecord);
-        }
-        let raw: Vec<i16> = data
-            .chunks_exact(2)
-            .map(|b| i16::from_le_bytes([b[0], b[1]]))
-            .collect();
-        Ok(Waveform::from_raw(
-            channel,
-            &raw,
-            range,
-            offset,
-            sample_rate,
-            trigger,
-        ))
+        self.waveform_with(channel, &Transfer::default())
     }
 
     fn drain(&mut self) -> Result<()> {

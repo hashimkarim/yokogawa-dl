@@ -407,3 +407,25 @@ fn a_late_setup_leaves_the_headers_off() {
     assert!(matches!(s.setup(), Err(Error::Timeout(_))));
     assert_in_step(&mut s);
 }
+
+#[test]
+fn a_bad_transfer_is_an_argument_error_not_a_timeout() {
+    let mut s = scope(vec![]);
+    for span in [
+        Span::Time { from: 1.0, to: 0.0 },
+        Span::Time {
+            from: f64::NAN,
+            to: 0.0,
+        },
+        Span::Overview {
+            points: 10,
+            peaks: true,
+        },
+    ] {
+        let t = Transfer { span, fast: false };
+        assert!(matches!(
+            s.capture_many_with(&[1], &t),
+            Err(Error::Argument(_))
+        ));
+    }
+}

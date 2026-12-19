@@ -2,7 +2,7 @@
 
 use std::io::{Read, Write};
 
-use crate::{Error, Reported, Result, Scope, Setup, Waveform};
+use crate::{Error, Reported, Result, Scope, Setup, Transfer, Waveform};
 
 /// What one [`Scope::capture_with_setup`] read from a single frozen record.
 #[derive(Debug, Clone, PartialEq)]
@@ -30,7 +30,7 @@ impl<T: Read + Write> Scope<T> {
             let waves = if channels.is_empty() {
                 Vec::new()
             } else {
-                self.read_frozen(channels, was_running)?
+                self.read_frozen(channels, &Transfer::default(), was_running)?
             };
             // Stopped now, so screenshot() neither stops nor restarts.
             let screenshot = if screenshot {

@@ -20,7 +20,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use yokogawa_dl::{
     AcquireMode, Capture, Coupling, Device, Devices, Error, Measure, Reported, Scope, Setup, Slope,
-    TriggerMode, TriggerSource, Waveform,
+    Span, Transfer, TriggerMode, TriggerSource, Waveform,
 };
 
 pub type SerialScope = Scope<Box<dyn yokogawa_dl::serialport::SerialPort>>;
@@ -176,20 +176,8 @@ impl DlServer {
         if channels.is_empty() {
             return Err("give at least one channel".into());
         }
-        let limit = max_seconds.unwrap_or(60.0);
-        let baud = self.config.baud as f64;
         self.with(move |s| {
-            let points = s.query_f64(":WAVeform:LENGth?")?;
-            // 2 bytes a point, 10 bits a byte on the wire.
-            let estimate = points * 2.0 * channels.len() as f64 * 10.0 / baud;
-            if estimate > limit {
-                return Err(Error::Argument(format!(
-                    "{points} points x {} channels needs about {estimate:.0} s over RS-232 \
-                         (limit {limit} s). Shorten the record (configure record_length) or \
-                         raise max_seconds.",
-                    channels.len()
-                )));
-            }
+            check_duration(s, channels.len(), &Transfer::default(), max_seconds)?;
             s.capture_with_setup(&channels, screenshot)
         })
         .await
@@ -263,6 +251,25 @@ fn explain(err: &Error, port: &str) -> String {
     }
 }
 
+/// Refuses a transfer estimated over `max_seconds` (60 s).
+fn check_duration(
+    s: &mut SerialScope,
+    channels: usize,
+    transfer: &Transfer,
+    max_seconds: Option<f64>,
+) -> yokogawa_dl::Result<()> {
+    let limit = max_seconds.unwrap_or(60.0);
+    let estimate = s.transfer_seconds(channels, transfer)?;
+    if estimate > limit {
+        return Err(Error::Argument(format!(
+            "{channels} channels need about {estimate:.0} s over RS-232 (limit {limit} s). \
+             Capture an overview or a time window, shorten the record (configure \
+             record_length) or raise max_seconds."
+        )));
+    }
+    Ok(())
+}
+
 fn stamp() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -311,6 +318,21 @@ struct MeasureArgs {
 struct CaptureArgs {
     /// Channels 1-4 to read from one frozen record.
     channels: Vec<u8>,
+    /// Only samples from this time on, in seconds from the trigger (negative:
+    /// before it).
+    from_s: Option<f64>,
+    /// Only samples up to this time, in seconds from the trigger.
+    to_s: Option<f64>,
+    /// The whole record thinned by the scope to at most about this many points
+    /// (1000 or more), keeping the peaks: quick to find an event in a long
+    /// record, but not for rise times, frequency, mean or RMS. Not with from_s or
+    /// to_s.
+    overview: Option<u32>,
+    /// Thin by keeping every Nth sample instead of the peaks (default false).
+    decimate: Option<bool>,
+    /// One byte per sample: twice the speed, half the voltage steps
+    /// (default false).
+    fast: Option<bool>,
     /// Refuse if the estimated transfer takes longer than this
     /// (default 60 s; RS-232 moves about 2900 points/s).
     max_seconds: Option<f64>,
@@ -443,11 +465,22 @@ impl DlServer {
     /// arm a trigger: use single (write mode) for a triggered record.
     #[tool(annotations(read_only_hint = true))]
     async fn capture(&self, Parameters(args): Parameters<CaptureArgs>) -> Outcome {
+        if args.overview.is_some() && (args.from_s.is_some() || args.to_s.is_some()) {
+            return fail("give overview or from_s/to_s, not both");
+        }
+        let peaks = !args.decimate.unwrap_or(false);
+        let transfer = Transfer {
+            span: Span::pick(args.from_s, args.to_s, args.overview, peaks),
+            fast: args.fast.unwrap_or(false),
+        };
         let result = self
-            .capture_record(args.channels, false, args.max_seconds)
+            .with(move |s| {
+                check_duration(s, args.channels.len(), &transfer, args.max_seconds)?;
+                s.capture_many_with(&args.channels, &transfer)
+            })
             .await;
         let waves = match result {
-            Ok(c) => c.waves,
+            Ok(w) => w,
             Err(e) => return fail(e),
         };
         let Some(csv) = yokogawa_dl::to_csv_many(&waves) else {

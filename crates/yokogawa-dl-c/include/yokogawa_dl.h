@@ -70,6 +70,25 @@ int dl_capture(dl_scope *scope, uint8_t channel, dl_waveform **out);
  * failure. */
 int dl_capture_many(dl_scope *scope, const uint8_t *channels, size_t count, dl_waveform **out);
 
+/* What to download of a record. All zero is the whole record at full
+ * resolution. A window and an overview do not combine. */
+typedef struct {
+    /* Only this window, in seconds from the trigger (negative: before it).
+     * Both 0: no window. */
+    double from;
+    double to;
+    /* The whole record thinned by the scope to at most about this many points
+     * (1000 or more), keeping the peaks. 0: not thinned. */
+    uint32_t overview;
+    int decimate; /* thin by keeping every Nth sample; spikes can vanish */
+    int fast;     /* one byte per sample: twice the speed, half the steps */
+} dl_transfer;
+
+/* dl_capture_many with a choice of what to download. `transfer` may be NULL
+ * for the whole record. */
+int dl_capture_with(dl_scope *scope, const uint8_t *channels, size_t count,
+                    const dl_transfer *transfer, dl_waveform **out);
+
 /* One single-trigger acquisition: arms the scope and waits up to `seconds`
  * (100 ms steps). *triggered is 1 if it triggered. Leaves the trigger mode at
  * SINGLE and the scope stopped, ready for dl_capture(). */

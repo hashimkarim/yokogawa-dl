@@ -9,7 +9,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
 use dl::{
-    AcquireMode, Coupling, Error, Measure, Slope, TriggerMode, TriggerSource,
+    AcquireMode, Coupling, Error, Measure, Slope, Span, Transfer, TriggerMode, TriggerSource,
     Waveform as RsWaveform,
 };
 
@@ -139,13 +139,52 @@ impl Scope {
     }
 
     /// Stops the scope if needed, reads channel 1-4, restores the run state.
-    fn capture(&self, py: Python<'_>, channel: u8) -> PyResult<Waveform> {
-        self.with(py, move |s| s.capture(channel)).map(Waveform)
+    ///
+    /// Downloads the whole record unless told otherwise: `start` and `stop`
+    /// are seconds from the trigger; `overview` is the whole record thinned to
+    /// at most about that many points (1000 or more), keeping the peaks, or
+    /// every Nth sample with `decimate`; `fast` halves the time and the
+    /// voltage steps.
+    #[pyo3(signature = (channel, *, start=None, stop=None, overview=None, decimate=false, fast=false))]
+    #[allow(clippy::too_many_arguments)]
+    fn capture(
+        &self,
+        py: Python<'_>,
+        channel: u8,
+        start: Option<f64>,
+        stop: Option<f64>,
+        overview: Option<u32>,
+        decimate: bool,
+        fast: bool,
+    ) -> PyResult<Waveform> {
+        let waves = self.capture_many(py, vec![channel], start, stop, overview, decimate, fast)?;
+        Ok(waves.into_iter().next().expect("one channel, one waveform"))
     }
 
     /// Like capture() for several channels, all from one frozen record.
-    fn capture_many(&self, py: Python<'_>, channels: Vec<u8>) -> PyResult<Vec<Waveform>> {
-        let waves = self.with(py, move |s| s.capture_many(&channels))?;
+    /// Takes the same options.
+    #[pyo3(signature = (channels, *, start=None, stop=None, overview=None, decimate=false, fast=false))]
+    #[allow(clippy::too_many_arguments)]
+    fn capture_many(
+        &self,
+        py: Python<'_>,
+        channels: Vec<u8>,
+        start: Option<f64>,
+        stop: Option<f64>,
+        overview: Option<u32>,
+        decimate: bool,
+        fast: bool,
+    ) -> PyResult<Vec<Waveform>> {
+        if overview.is_some() && (start.is_some() || stop.is_some()) {
+            return Err(PyValueError::new_err(
+                "give overview or start/stop, not both",
+            ));
+        }
+        let transfer = Transfer {
+            span: Span::pick(start, stop, overview, !decimate),
+            fast,
+        };
+        let waves = self.with(py, move |s| s.capture_many_with(&channels, &transfer))?;
         Ok(waves.into_iter().map(Waveform).collect())
     }
 

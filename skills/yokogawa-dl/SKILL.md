@@ -25,6 +25,10 @@ standing at it. Read before you change anything, and put things back.
 2. Measure with `measure` (the scope's own numbers) before downloading data.
    Use `capture` when you need the waveform itself; it returns statistics and
    a CSV path, so read the CSV only for what the statistics cannot answer.
+   For a long record, `capture` with `overview: 1000` first, then again with
+   `from_s`/`to_s` around what you found. `fast: true` halves the time and the
+   voltage detail. Do not take rise times, frequency, mean or RMS from an
+   overview.
 3. `screenshot` when the user's question is about what the screen shows
    (cursors, zoom, measurements on screen) or to check your setup visually.
 4. Before changing settings, `save_setup` under a name; when done,
@@ -46,7 +50,8 @@ standing at it. Read before you change anything, and put things back.
 - **Rejected commands leave an error box** on the scope screen until someone
   presses ESC. Tell the user when a command failed.
 - **Long records are slow**: 1 M points is minutes. `capture` refuses over
-  `max_seconds` (default 60); shorten `record_length` rather than raising it.
+  `max_seconds` (default 60); use an overview or a time window, or shorten
+  `record_length`, rather than raising it.
 - `*IDN?` reports serial 0 and may report a model code (701630) that the
   rating plate (701610) does not match. The profile holds the real identity.
 - Setups cover acquisition, channels, timebase and trigger only, not

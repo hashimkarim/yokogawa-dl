@@ -3,7 +3,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use std::time::Duration;
 
-use yokogawa_dl::{Device, Devices, Measure, Scope, Setup, to_csv_many};
+use yokogawa_dl::{Device, Devices, Measure, Scope, Setup, Span, Transfer, to_csv_many};
 
 /// Control a Yokogawa DL-series oscilloscope over RS-232.
 #[derive(Parser)]
@@ -52,6 +52,8 @@ enum Command {
         /// trigger before reading. Leaves the trigger mode at SINGLE.
         #[arg(long, value_name = "SECONDS")]
         single: Option<f64>,
+        #[command(flatten)]
+        transfer: TransferArgs,
     },
     /// Print the vertical, timebase, trigger and acquisition setup.
     Show,
@@ -83,6 +85,37 @@ enum Command {
         #[command(subcommand)]
         action: DeviceAction,
     },
+}
+
+/// What to download of the record. The default is all of it, at full
+/// resolution (about 2900 points/s at 57600 baud).
+#[derive(clap::Args)]
+struct TransferArgs {
+    /// Only from this time on, in seconds from the trigger, e.g. -20e-6.
+    #[arg(long, value_name = "SECONDS", allow_hyphen_values = true)]
+    from: Option<f64>,
+    /// Only up to this time, in seconds from the trigger.
+    #[arg(long, value_name = "SECONDS", allow_hyphen_values = true)]
+    to: Option<f64>,
+    /// The whole record thinned by the scope to at most about this many points
+    /// (1000 or more), keeping the peaks. Its mean and RMS are not the signal's.
+    #[arg(long, value_name = "POINTS", conflicts_with_all = ["from", "to"])]
+    overview: Option<u32>,
+    /// Thin by keeping every Nth sample instead; spikes can vanish.
+    #[arg(long, requires = "overview")]
+    decimate: bool,
+    /// One byte per sample: twice the speed, half the voltage steps.
+    #[arg(long)]
+    fast: bool,
+}
+
+impl TransferArgs {
+    fn transfer(&self) -> Transfer {
+        Transfer {
+            span: Span::pick(self.from, self.to, self.overview, !self.decimate),
+            fast: self.fast,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -193,13 +226,14 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             channels,
             out,
             single,
+            transfer,
         } => {
             if let Some(seconds) = single {
                 if !scope.single(Duration::from_secs_f64(seconds))? {
                     return Err(format!("no trigger within {seconds} s").into());
                 }
             }
-            let waves = scope.capture_many(&channels)?;
+            let waves = scope.capture_many_with(&channels, &transfer.transfer())?;
             for w in &waves {
                 eprintln!(
                     "CH{}: {} points, dt {:.3e} s, {:.4} V p-p, {:.4} V rms",
@@ -378,4 +412,24 @@ fn device(
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_can_start_before_the_trigger() {
+        let args = ["dl", "wave", "1", "--from", "-20e-6", "--to", "-1e-6"];
+        let Command::Wave { transfer, .. } = Cli::try_parse_from(args).unwrap().command else {
+            panic!("not wave");
+        };
+        assert_eq!(
+            transfer.transfer().span,
+            Span::Time {
+                from: -20e-6,
+                to: -1e-6
+            }
+        );
+    }
 }

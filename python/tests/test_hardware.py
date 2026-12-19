@@ -68,6 +68,20 @@ def test_capture_many_shares_one_time_axis(scope):
     assert len(csv.splitlines()) == len(waves[0]) + 1
 
 
+def test_capture_options(scope):
+    before = scope.running
+    scope.stop()
+    full = scope.capture(1)
+    a, b = full.times()[100], full.times()[199]
+    assert scope.capture(1, start=a, stop=b).raw == full.raw[100:200]
+    assert scope.capture(1, fast=True).raw == [r >> 8 << 8 for r in full.raw]
+    assert len(scope.capture(1, overview=1000)) <= 1100
+    with pytest.raises(ValueError):
+        scope.capture(1, start=0.0, overview=1000)
+    if before:
+        scope.start()
+
+
 def test_screenshot_is_png(scope):
     png = scope.screenshot()
     assert isinstance(png, bytes)
