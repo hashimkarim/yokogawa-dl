@@ -8,6 +8,10 @@ Tested on a **DL1640** (model 701630, firmware F1.12). Other DL models that use
 the same command set should work, but their waveform scaling must be checked
 (see "Scaling" below).
 
+This is the scope driver only. For probe maps from a KiCad design, a 3D view of
+where each probe goes, and a journal of captures, see
+[benchmate](../benchmate), which is built on it.
+
 | Layer | Path | Output |
 |---|---|---|
 | Rust library | `crates/yokogawa-dl` | crate `yokogawa_dl` |
@@ -184,6 +188,10 @@ claude mcp add dl-rw -- dl-mcp --device bench --allow-write
 If the MCP client runs servers with its own `XDG_CONFIG_HOME`, pass
 `-e DL_DEVICES=~/.config/yokogawa-dl/devices.toml` so `--device` finds the
 profile.
+
+benchmate's MCP server already includes these tools, so run one or the other:
+only one program can have the port. The crate is also a library (`dl_mcp`) for
+a server that adds its own tools.
 
 `skills/yokogawa-dl/SKILL.md` is an agent skill to go with it: which interface
 to use, the save-then-restore workflow, the scope's surprises, and link

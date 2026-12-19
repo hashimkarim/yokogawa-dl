@@ -60,6 +60,41 @@ impl Setup {
         }
     }
 
+    /// The probe attenuation this setup gives a channel (1-4).
+    pub fn probe(&self, channel: u8) -> Option<u32> {
+        self.channel_setting(channel, "PROB")?
+            .parse::<f64>()
+            .ok()
+            .map(|v| v as u32)
+    }
+
+    /// Whether a channel is displayed.
+    pub fn displayed(&self, channel: u8) -> Option<bool> {
+        Some(self.channel_setting(channel, "DISP")? == "1")
+    }
+
+    /// A setting from a channel's group, e.g. `PROB` from
+    /// `:CHAN2:PROB 10;DISP 1`. `*LRN?` writes channel 1 as `:CHAN:`.
+    fn channel_setting(&self, channel: u8, key: &str) -> Option<&str> {
+        self.groups.iter().find_map(|g| {
+            let rest = g.strip_prefix(":CHAN")?;
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            let n = if digits.is_empty() {
+                1
+            } else {
+                digits.parse().ok()?
+            };
+            if n != channel {
+                return None;
+            }
+            let body = rest[digits.len()..].strip_prefix(':')?;
+            split_unquoted(body, ';').into_iter().find_map(|part| {
+                let (k, value) = part.trim().split_once(' ')?;
+                k.eq_ignore_ascii_case(key).then_some(value.trim())
+            })
+        })
+    }
+
     /// One group per line, for saving to a file.
     pub fn to_text(&self) -> String {
         let mut out = self.groups.join("\n");

@@ -217,3 +217,24 @@ fn screenshot_is_a_png_and_keeps_the_image_settings() {
     assert_eq!(s.query(":IMAGe?").unwrap(), settings);
     assert_eq!(s.is_running().unwrap(), was_running);
 }
+
+/// A capture with setup reads samples, screen, setup and identity in one stop,
+/// matches what the scope reports now, and puts the run state back.
+#[test]
+#[ignore = "needs a scope on DL_PORT"]
+fn capture_with_setup_reads_everything_and_keeps_the_run_state() {
+    let mut s = open();
+    let was_running = s.is_running().unwrap();
+    let cap = s.capture_with_setup(&[1], true).unwrap();
+    assert_eq!(s.is_running().unwrap(), was_running);
+    assert_eq!(cap.waves.len(), 1);
+    assert_eq!(
+        cap.waves[0].raw.len() as f64,
+        s.query_f64(":WAVeform:LENGth?").unwrap()
+    );
+    let png = cap.screenshot.unwrap();
+    assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"), "{} bytes", png.len());
+    assert_eq!(cap.setup, s.setup().unwrap());
+    assert_eq!(cap.reported, s.reported().unwrap());
+    s.check().unwrap();
+}
