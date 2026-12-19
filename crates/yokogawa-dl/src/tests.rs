@@ -226,22 +226,184 @@ fn drift_reports_changed_and_unrecorded_fields() {
     );
 }
 
-/// The scope stays silent on a query it rejects; the queued error explains
-/// the silence better than a timeout does.
-#[test]
-fn a_rejected_query_reports_the_scope_error_not_a_timeout() {
-    let mut s = scope(vec![(
-        ":STATus:ERRor?",
-        b"113,\"Undefined header;:BOGUS?\"\n".to_vec(),
-    )]);
-    match s.query(":BOGUS?") {
-        Err(Error::Scope { code: 113, .. }) => {}
-        other => panic!("{other:?}"),
-    }
-}
-
 #[test]
 fn a_silent_link_is_still_a_timeout() {
     let mut s = scope(vec![]);
     assert!(matches!(s.query("*IDN?"), Err(Error::Timeout(_))));
+}
+
+/// A fake with the DL1640's timing: one reply can be slow, rejected queries
+/// stay silent and queue an error, and a message that arrives during a reply
+/// interrupts it (error 410).
+struct Slow {
+    /// The query answered late, how late, and its reply.
+    slow: (&'static str, Duration, Vec<u8>),
+    /// How a late reply ends when the next message interrupts it: cut after
+    /// this many bytes with no line ending, or (`None`) still sent whole.
+    cut: Option<usize>,
+    due: Option<(Instant, Vec<u8>)>,
+    errors: VecDeque<&'static str>,
+    headers: bool,
+    input: Vec<u8>,
+    out: VecDeque<u8>,
+}
+
+impl Slow {
+    fn scope(query: &'static str, late: u64, reply: &[u8], cut: Option<usize>) -> Scope<Slow> {
+        let mut s = Scope::new(Slow {
+            slow: (query, Duration::from_millis(late), reply.to_vec()),
+            cut,
+            due: None,
+            errors: VecDeque::new(),
+            headers: false,
+            input: Vec::new(),
+            out: VecDeque::new(),
+        })
+        .unwrap();
+        s.set_timeout(Duration::from_millis(100));
+        s
+    }
+
+    fn deliver(&mut self) {
+        if self
+            .due
+            .as_ref()
+            .is_some_and(|(at, _)| *at <= Instant::now())
+        {
+            self.out.extend(self.due.take().unwrap().1);
+        }
+    }
+
+    fn message(&mut self, line: &str) {
+        self.deliver();
+        if let (Some(n), Some((_, reply))) = (self.cut, &self.due) {
+            self.out.extend(&reply[..n]);
+            self.due = None;
+            self.errors.push_back("410,\"Query INTERRUPTED;\"");
+        }
+        if line == self.slow.0 {
+            self.due = Some((Instant::now() + self.slow.1, self.slow.2.clone()));
+            return;
+        }
+        let mut answers = Vec::new();
+        for part in line.split(';') {
+            match part.trim_start_matches(":COMMunicate:") {
+                "HEADer ON" => self.headers = true,
+                "HEADer OFF" => self.headers = false,
+                "HEADer?" if self.headers => answers.push(":COMM:HEAD 1"),
+                "HEADer?" => answers.push("0"),
+                ":STATus:ERRor?" => {
+                    answers.push(self.errors.pop_front().unwrap_or("0,\"No error\""))
+                }
+                ":TIMebase:TDIV?" => answers.push("1.0E-03"),
+                "*IDN?" => answers.push("YOKOGAWA,701630,0,F1.12"),
+                ":BOGUS?" => self.errors.push_back("113,\"Undefined header;:BOGUS?\""),
+                _ => {}
+            }
+        }
+        if !answers.is_empty() {
+            let text = answers.join(";") + "\n";
+            match &mut self.due {
+                Some((_, reply)) => reply.extend(text.bytes()),
+                None => self.out.extend(text.bytes()),
+            }
+        }
+    }
+}
+
+impl Write for Slow {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.input.extend_from_slice(buf);
+        while let Some(i) = self.input.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = self.input.drain(..=i).collect();
+            self.message(String::from_utf8_lossy(&line[..i]).trim());
+        }
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Read for Slow {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.deliver();
+        if self.out.is_empty() {
+            std::thread::sleep(Duration::from_millis(2));
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        let n = buf.len().min(self.out.len());
+        for b in buf.iter_mut().take(n) {
+            *b = self.out.pop_front().unwrap();
+        }
+        Ok(n)
+    }
+}
+
+/// After the slow reply, every answer must belong to its own question.
+fn assert_in_step(s: &mut Scope<Slow>) {
+    for _ in 0..10 {
+        match s.query(":TIMebase:TDIV?") {
+            Err(Error::Timeout(_)) => continue, // the scope is still busy
+            other => {
+                assert_eq!(other.unwrap(), "1.0E-03");
+                assert_eq!(s.query("*IDN?").unwrap(), "YOKOGAWA,701630,0,F1.12");
+                assert_eq!(s.query(":TIMebase:TDIV?").unwrap(), "1.0E-03");
+                assert_eq!(s.next_error().unwrap(), None);
+                return;
+            }
+        }
+    }
+    panic!("never got back in step");
+}
+
+/// Late while the library is still asking about errors (150 ms), and later
+/// than that (350 ms), on a link that cuts the old reply and one that does not.
+#[test]
+fn a_late_reply_is_never_taken_for_the_next_one() {
+    for late in [150, 350] {
+        for cut in [None, Some(0), Some(6)] {
+            let mut s = Slow::scope(":CHANnel1:VDIV?", late, b"5.0E-01\n", cut);
+            let first = s.query(":CHANnel1:VDIV?");
+            assert!(matches!(first, Err(Error::Timeout(_))), "{first:?}");
+            assert_in_step(&mut s);
+        }
+    }
+}
+
+/// The block's bytes contain line feeds, and look like an answer.
+#[test]
+fn the_rest_of_a_late_block_is_thrown_away() {
+    let block = b"#216ab\n0;0\n0\n0;0,\"\n;0\n";
+    for cut in [None, Some(0), Some(9)] {
+        let mut s = Slow::scope(":WAVeform:SEND?", 150, block, cut);
+        let first = s.query_block(":WAVeform:SEND?");
+        assert!(matches!(first, Err(Error::Timeout(_))), "{first:?}");
+        assert_in_step(&mut s);
+    }
+}
+
+/// The scope stays silent on a query it rejects; the queued error explains
+/// the silence better than a timeout does.
+#[test]
+fn a_rejected_query_reports_the_scope_error_not_a_timeout() {
+    let mut s = Slow::scope("", 0, b"", None);
+    for reply in [
+        s.query(":BOGUS?").map(|_| ()),
+        s.query_block(":BOGUS?").map(|_| ()),
+    ] {
+        assert!(
+            matches!(reply, Err(Error::Scope { code: 113, .. })),
+            "{reply:?}"
+        );
+    }
+    assert_in_step(&mut s);
+}
+
+/// `*LRN?` is asked with headers on; a timeout there must not leave them on.
+#[test]
+fn a_late_setup_leaves_the_headers_off() {
+    let mut s = Slow::scope("*LRN?", 150, b":ACQ:RLEN 1000\n", Some(5));
+    assert!(matches!(s.setup(), Err(Error::Timeout(_))));
+    assert_in_step(&mut s);
 }

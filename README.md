@@ -55,6 +55,10 @@ benchmate (a separate project), which is built on it.
   acquisition, even when the mode is unchanged.
 - Waveform reads change only the `:WAVeform` transfer settings (trace, WORD
   format, LSB-first, start/end).
+- After a reply times out, the library gets back in step before the next
+  command: it asks a numbered question and throws away everything up to that
+  answer, so a late reply is never taken for the next one. Until the scope
+  answers, every call fails with a timeout.
 - A rejected command also pops an error box on the scope's screen; ESC clears
   it. The library reads the error queue after each setting and raises it.
 - Command syntax follows the DL1600 communication manual (IM 701610-17E).

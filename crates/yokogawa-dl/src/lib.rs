@@ -156,6 +156,12 @@ pub struct Scope<T: Read + Write> {
     timeout: Duration,
     baud: u32,
     pending: Vec<u8>,
+    /// A reply may still be on its way, so the next line read might not answer
+    /// the next question. Cleared by a complete reply or by `resync`.
+    unsure: bool,
+    /// Numbers the resync questions, so a late answer to an earlier one is not
+    /// taken for the current one.
+    resyncs: usize,
 }
 
 impl Scope<Box<dyn serialport::SerialPort>> {
@@ -184,6 +190,8 @@ impl<T: Read + Write> Scope<T> {
             timeout: Duration::from_secs(3),
             baud: 57600,
             pending: Vec::new(),
+            unsure: false,
+            resyncs: 0,
         };
         scope.io.write_all(b"\n")?;
         scope.drain()?;
@@ -197,11 +205,20 @@ impl<T: Read + Write> Scope<T> {
         self.timeout = timeout;
     }
 
-    /// Sends one command line. The LF terminator is added here.
+    /// Sends one command line. The LF terminator is added here. After an
+    /// earlier timeout this first gets back in step with the scope, and fails
+    /// with a timeout (sending nothing) if the scope still does not answer.
     pub fn write(&mut self, command: &str) -> Result<()> {
         if command.contains(['\n', '\r']) {
             return Err(Error::Argument("command must not contain CR or LF".into()));
         }
+        if self.unsure {
+            self.resync()?;
+        }
+        self.send_line(command)
+    }
+
+    fn send_line(&mut self, command: &str) -> Result<()> {
         self.io.write_all(command.as_bytes())?;
         self.io.write_all(b"\n")?;
         self.io.flush()?;
@@ -212,8 +229,22 @@ impl<T: Read + Write> Scope<T> {
     /// The scope does not answer a query it rejects, so after a timeout the
     /// error queue is read once and a queued error replaces the timeout.
     pub fn query(&mut self, command: &str) -> Result<String> {
-        match self.query_line(command) {
-            Err(Error::Timeout(waited)) => match self.next_error() {
+        let reply = self.query_line(command);
+        self.explain_silence(reply)
+    }
+
+    fn query_line(&mut self, command: &str) -> Result<String> {
+        self.write(command)?;
+        self.unsure = true;
+        let line = self.read_line(self.timeout)?;
+        self.unsure = false;
+        Ok(String::from_utf8_lossy(&line).trim().to_string())
+    }
+
+    /// Turns a timeout into the scope's own error, if it queued one.
+    fn explain_silence<R>(&mut self, reply: Result<R>) -> Result<R> {
+        match reply {
+            Err(Error::Timeout(waited)) if self.unsure => match self.resync() {
                 Ok(Some((code, message))) => Err(Error::Scope { code, message }),
                 _ => Err(Error::Timeout(waited)),
             },
@@ -221,17 +252,59 @@ impl<T: Read + Write> Scope<T> {
         }
     }
 
-    fn query_line(&mut self, command: &str) -> Result<String> {
-        self.write(command)?;
-        let line = self.read_line(self.timeout)?;
-        Ok(String::from_utf8_lossy(&line).trim().to_string())
+    /// Gets back in step after a reply went missing: asks a question whose
+    /// answer cannot be mistaken, and throws away everything before it.
+    /// Returns the first error the scope had queued.
+    ///
+    /// A DL1640 drops a pending reply when the next message arrives, and cuts
+    /// one it is sending without ending the line, so the answer can follow a
+    /// fragment directly.
+    fn resync(&mut self) -> Result<Option<(i32, String)>> {
+        self.unsure = true;
+        self.resyncs += 1;
+        let count = 1 + self.resyncs % 8;
+        // Headers off first: `setup` may have been interrupted with them on.
+        self.send_line(&format!(
+            ":COMMunicate:HEADer OFF;HEADer?;:STATus:ERRor?;:COMMunicate:HEADer?{}",
+            ";HEADer?".repeat(count - 1)
+        ))?;
+        let mut next = loop {
+            // The wait restarts whenever bytes arrive: a long block may still
+            // be coming in.
+            match self.pending.iter().position(|&b| b == b'\n') {
+                Some(i) => {
+                    let line: Vec<u8> = self.pending.drain(..=i).collect();
+                    if let Some(error) = resync_answer(&line, count) {
+                        break error;
+                    }
+                }
+                None => self.fill(Instant::now() + self.timeout, self.timeout)?,
+            }
+        };
+        self.unsure = false;
+        // Empty the queue, so an old error is not blamed on the next setting.
+        let mut first = None;
+        while let Some(error) = next {
+            if !is_interruption(error.0) {
+                first.get_or_insert(error);
+            }
+            next = self.next_error()?;
+        }
+        Ok(first)
     }
 
     /// Sends a query whose reply is an IEEE 488.2 definite-length block
     /// (`#<n><length><data>`) and returns the data bytes. The scope has the
     /// timeout to start replying; the data then gets twice its wire time.
+    /// A rejected query fails with the scope's error, as in [`Scope::query`].
     pub fn query_block(&mut self, command: &str) -> Result<Vec<u8>> {
+        let data = self.read_block(command);
+        self.explain_silence(data)
+    }
+
+    fn read_block(&mut self, command: &str) -> Result<Vec<u8>> {
         self.write(command)?;
+        self.unsure = true;
         let deadline = Instant::now() + self.timeout;
         let head = self.read_exact(2, deadline)?;
         if head[0] != b'#' || !head[1].is_ascii_digit() || head[1] == b'0' {
@@ -254,6 +327,7 @@ impl<T: Read + Write> Scope<T> {
         let data = self.read_exact(len, Instant::now() + self.timeout + wire * 2)?;
         // The block is followed by the terminator.
         self.read_line(Duration::from_millis(500))?;
+        self.unsure = false;
         Ok(data)
     }
 
@@ -279,19 +353,13 @@ impl<T: Read + Write> Scope<T> {
     /// `None` means the queue is empty.
     pub fn next_error(&mut self) -> Result<Option<(i32, String)>> {
         let reply = self.query_line(":STATus:ERRor?")?;
-        let (code, message) = reply.split_once(',').ok_or_else(|| Error::Parse {
-            command: ":STATus:ERRor?".into(),
-            reply: reply.clone(),
-        })?;
-        let code: i32 = code.trim().parse().map_err(|_| Error::Parse {
-            command: ":STATus:ERRor?".into(),
-            reply: reply.clone(),
-        })?;
-        let message = message.trim().trim_matches('"').to_string();
-        Ok(if code == 0 {
-            None
-        } else {
-            Some((code, message))
+        parse_error(&reply).ok_or_else(|| {
+            // That line answered some other question; this answer is still due.
+            self.unsure = true;
+            Error::Parse {
+                command: ":STATus:ERRor?".into(),
+                reply,
+            }
         })
     }
 
@@ -501,6 +569,33 @@ fn check_channel(channel: u8) -> Result<()> {
     } else {
         Err(Error::Argument(format!("channel {channel} is not 1-4")))
     }
+}
+
+/// `113,"Undefined header;:BOGUS?"`; the inner `None` is an empty queue.
+fn parse_error(reply: &str) -> Option<Option<(i32, String)>> {
+    let (code, message) = reply.split_once(',')?;
+    let code: i32 = code.trim().parse().ok()?;
+    let message = message.trim().trim_matches('"').to_string();
+    Some((code != 0).then_some((code, message)))
+}
+
+/// The error in `[fragment]0;<code>,"<message>";0;0\n`, the answer to a resync
+/// question with `count` trailing zeros.
+fn resync_answer(line: &[u8], count: usize) -> Option<Option<(i32, String)>> {
+    let line = String::from_utf8_lossy(line);
+    let body = line.trim_end().strip_suffix(&";0".repeat(count))?;
+    if !body.ends_with('"') {
+        return None; // another count, so an older question
+    }
+    let code_end = body.rfind(",\"")?;
+    let code_start = body[..code_end].rfind(';')? + 1;
+    parse_error(&body[code_start..])
+}
+
+/// Query INTERRUPTED (410) and UNTERMINATED (440): our own resync question
+/// cutting off a slow reply, not something the caller did.
+fn is_interruption(code: i32) -> bool {
+    matches!(code, 410 | 440)
 }
 
 #[cfg(test)]
