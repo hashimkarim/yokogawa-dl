@@ -4,6 +4,7 @@ description = "MCP server exposing a Yokogawa DL-series scope to AI agents"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [[bin]]
 name = "dl-mcp"

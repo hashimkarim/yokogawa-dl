@@ -10,7 +10,7 @@ the same command set should work, but their waveform scaling must be checked
 
 This is the scope driver only. For probe maps from a KiCad design, a 3D view of
 where each probe goes, and a journal of captures, see
-[benchmate](../benchmate), which is built on it.
+benchmate (a separate project), which is built on it.
 
 | Layer | Path | Output |
 |---|---|---|
@@ -208,3 +208,7 @@ DL_PORT=/dev/ttyUSB0 pytest python/tests                 # after installing the 
 The hardware tests need a trace on CH1 and leave the run state as they found
 it. The Python suite sends one bad command on purpose, so clear the error box
 on the scope with ESC afterwards.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
